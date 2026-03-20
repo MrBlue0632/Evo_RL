@@ -20,6 +20,8 @@ import logging
 import pickle
 from enum import Enum
 
+from dataset.dataset_process_suite import get_suite, BaseProcessSuite
+
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -120,9 +122,7 @@ def merge_lerobot_stats(stats_list: List[Dict[str, Dict[str, List[float]]]]) -> 
             elif metric in {"max", "q99"}:
                 merged_val = np.max(stacked, axis=0)
             elif metric in {"mean", "std"}:
-                # 使用 nanmean 忽略 padding 的部分
-                merged_val = np.nanmean(stacked, axis=0)
-                # 如果某列全是 NaN（虽然不太可能），nanmean 会报 RuntimeWarning 并返回 NaN  
+                merged_val = np.nanmean(stacked, axis=0) 
                 merged_val = np.nan_to_num(merged_val, nan=0.0) 
             else:
                 merged_val = stacked[0]
@@ -135,9 +135,14 @@ def merge_lerobot_stats(stats_list: List[Dict[str, Dict[str, List[float]]]]) -> 
 def _process_parquet_file_worker(args):
     parquet_path, arm_name, dataset_name, dataset_config, dataset_path, task_mapping, action_horizon, max_samples_per_file, cache_dir = args
     
-    use_delta_action = dataset_config.get('use_delta_action', True)
+    use_delta_action = dataset_config.get('use_delta_action', False)
+    
+    suite_name = dataset_config.get('process_suite', 'default')
+    suite_config = dataset_config.get('suite_config', {})
     
     try:
+        suite = get_suite(suite_name, suite_config)
+        
         view_map = dataset_config.get('view_map', None)
         if not view_map:
             logging.info(f"did not find view_map for '{arm_name}-{dataset_name}', use default mapping")
@@ -171,21 +176,10 @@ def _process_parquet_file_worker(args):
             logging.info(f"build {cache_filename}")
             sub_df = df.iloc[i: i + action_horizon]
             
-            # convert actions to relative actions from first state
-            init_state = sub_df.iloc[0].get("observation.state", None)
-            if use_delta_action:
-                actions = np.stack(sub_df["action"].to_list())
-                if init_state is not None:
-                    min_dim = min(len(init_state), actions.shape[1])
-                    init_state_broadcast = np.zeros_like(actions)
-                    init_state_broadcast[:, :min_dim] = init_state[:min_dim]
-                    relative_actions = actions - init_state_broadcast
-                else:
-                    logging.warning(f"File {parquet_path} at index {i} has no 'observation.state', actions will not be converted to relative.")
-                    relative_actions = actions
-                actions = relative_actions.tolist()
-            else:
-                actions = sub_df["action"].to_list()
+            # use process suite to extract state and actions
+            processed_data = suite.process(sub_df, use_delta_action=use_delta_action)
+            init_state = processed_data.state
+            actions = processed_data.actions
             
             video_paths = {}
             base_video_path = dataset_path / "videos" / parquet_path.parent.name
@@ -257,7 +251,7 @@ class LeRobotDataset(Dataset):
 
 
         if cache_dir is None:
-            self.cache_dir = Path("/home/tomoon/codes/Evo-VLA/train_data_cache")
+            self.cache_dir = Path("/home/tomoon/codes/Evo-VLA/train_data_cache") # Need to change to your own path
         else:
             self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -292,15 +286,7 @@ class LeRobotDataset(Dataset):
         self.tasks = {}
         self.normalization_type = self.config.get("normalization_type", NormalizationType.BOUNDS.value)
         self.dataset_stats_map = {}
-        
-        # merged_stats_path = Path(".") / "dataset" / "merged_stats.json"
-        # if merged_stats_path.exists():
-        #     with open(merged_stats_path, "r") as f:
-        #         self.arm2stats_dict = json.load(f)
-        #     print(f"Loaded merged stats from {merged_stats_path}")
-        #     return
 
-        # for arms
         for arm_name, arm_config in self.config['data_groups'].items():
             print(f"  -- Processing arm group: '{arm_name}'")
 
@@ -331,7 +317,7 @@ class LeRobotDataset(Dataset):
      
                 stats_path = dataset_path / "meta" / "episodes_stats.jsonl"
                 stats_path_after_compute = dataset_path / "meta" / "stats.json"
-                use_delta_action = dataset_config.get('use_delta_action', True)
+                use_delta_action = dataset_config.get('use_delta_action', False)
                 if use_delta_action:
                     stat_relative_path = dataset_path / "meta" / "episodes_stats_action_relative.jsonl"
                 else:
@@ -352,18 +338,15 @@ class LeRobotDataset(Dataset):
                 else:
                     raise FileNotFoundError(f"normalization stats file not found: {stats_path}")
             
-
-        # self.arm2stats_dict = merge_lerobot_stats(norm_stats_list)
-        
-        # save merged stats for future reference
-        # with open(merged_stats_path, "w") as f:
-        #     json.dump(self.arm2stats_dict, f, indent=4)
         self.arm2stats_dict = self.dataset_stats_map
 
 
     def _load_trajectories(self):
 
-        manifest_path = Path(".") / "dataset" / "dataset_manifest.pkl"
+        manifest_dir = Path(".") / "dataset" / "manifests"
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        manifest_filename = self.config.get("datasets_manifest", "datasets_manifest.pkl")
+        manifest_path = manifest_dir / manifest_filename
 
         if manifest_path.exists():
             logging.info(f"Loading dataset manifest directly from {manifest_path}...")
@@ -583,7 +566,7 @@ class LeRobotDataset(Dataset):
     
 
         try:
-            norm_stats = self.arm2stats_dict
+            norm_stats = self.arm2stats_dict[arm_key][dataset_key]
         except KeyError:
         
             raise KeyError(f"Normalization stats not found for arm_key={arm_key} and dataset_key={dataset_key}")
