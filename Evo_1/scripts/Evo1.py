@@ -137,12 +137,31 @@ class EVO1(nn.Module):
         for p in module.parameters():
             p.requires_grad = False
 
+    def _set_module_trainable(self, module: nn.Module, trainable: bool, name: str):
+        action = "Finetuning" if trainable else "Freezing"
+        print(f"{action} {name} parameters...")
+        for p in module.parameters():
+            p.requires_grad = trainable
+
     def set_finetune_flags(self):
         config = self.config  
-        if not config.get("finetune_vlm", False):
-            self._freeze_module(self.embedder, "VLM (InternVL3)")
+        legacy_finetune_vlm = config.get("finetune_vlm", False)
+        finetune_language_model = config.get("finetune_language_model", False)
+        finetune_vision_model = config.get("finetune_vision_model", False)
+
+        has_explicit_branch_flags = finetune_language_model or finetune_vision_model
+
+        if has_explicit_branch_flags:
+            self._set_module_trainable(self.embedder, False, "VLM (InternVL3)")
+            self._set_module_trainable(self.embedder.model.language_model, finetune_language_model, "VLM language_model")
+            self._set_module_trainable(self.embedder.model.vision_model, finetune_vision_model, "VLM vision_model")
+            if hasattr(self.embedder.model, "mlp1"):
+                self._set_module_trainable(self.embedder.model.mlp1, finetune_vision_model, "VLM visual projector (mlp1)")
         else:
-            print("Finetuning VLM (InternVL3)...")
+            if not legacy_finetune_vlm:
+                self._freeze_module(self.embedder, "VLM (InternVL3)")
+            else:
+                print("Finetuning VLM (InternVL3)...")
 
         if not config.get("finetune_action_head", False):
             self._freeze_module(self.action_head, "Action Head")

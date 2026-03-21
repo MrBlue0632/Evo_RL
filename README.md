@@ -1,5 +1,5 @@
 
-# Evo-1: Lightweight Vision-Language-Action Model with Preserved Semantic Alignment
+# Evo-1 LA2VLA
 
 [![📄 Paper](https://img.shields.io/badge/arXiv-Paper-red)](https://arxiv.org/abs/2511.04555)  
 
@@ -11,30 +11,9 @@
 
 
 [![🌍 Website](https://img.shields.io/badge/Github-Website-green)](https://mint-sjtu.github.io/Evo-1.io/)  
-
-
-
-## 📰 News  
-- 🗓️ **2025-12-15** — Added Evo-1 inference code in Aloha dual arm (Implemented by community user @meijie-jesse)
-- 🗓️ **2025-11-15** — Added Evo-1 inference in the LeRobot framework for SO100/SO101
-- 🗓️ **2025-11-10** — Released inference script in xarm6
-- 🗓️ **2025-11-06** — Released Meta-World & LIBERO evaluation scripts  
-- 🗓️ **2025-11-06** — Uploaded model weights to HuggingFace  
-- 🗓️ **2025-11-06** — Released official code  
-
-
-
-
-## ✅ To-Do List  
-
-- ✅ Release inference script in xarm6 
-- ✅ Add Evo-1 to the LeRobot framework for SO100/SO101   
-- ⬜ Release instructions for deploying Evo-1 on Jetson Orin
-- ⬜ Release results of all 50 RoboTwin tasks
-- ⬜ Release RoboTwin evaluation script  
   
 
-
+请按照下面的部分进行训练：先根据Installation的指示安装Evo1的环境（若已装过，直接跳过即可），然后按照Training的步骤下载数据集，并开展训练。
 
 ## ⚙️ Installation
 
@@ -42,7 +21,7 @@ Prepare the environment for Evo-1
 
 ```bash
 # Clone this repo
-git clone https://github.com/MINT-SJTU/Evo-1.git
+git clone https://github.com/t0mo0n/Evo1-LA2VLA.git
 
 cd Evo-1/
 
@@ -61,11 +40,91 @@ pip install -r requirements.txt
 MAX_JOBS=64 pip install -v flash-attn --no-build-isolation
 ```
 
+
+## 🧠 Training
+### Step 1 数据集配置
+#### Step1.1 下载数据集
+首先, 需要下载用于预训练的数据集, 假设你初始在项目主目录下, 然后运行相应指令:
+```bash
+mkdir Evo1_training_dataset/
+
+cd Evo1_training_dataset/
+
+GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/MINT-SJTU/Evo1_MetaWorld_Dataset
+
+cd Evo1_MetaWorld_Dataset/
+
+git lfs pull
+
+cd ..
+
+cd ..
+```
+
+
+#### Step 1.2 修改config配置文件
+在这里我们已经提前帮忙完成了大部分的配置工作，你**只需要将`Evo_1/dataset/config.yaml`中相应的数据集的地址(`path`项)改为你真实下载数据集的地址.** 例如这个: [dataset_path](Evo_1/dataset/config.yaml#L11)
+
+### Step 2 计算norm_stats
+```bash
+
+cd Evo_1/
+python dataset/compute_normstats.py dataset/config.yaml --action_horizon 50
+```
+运行以上命令计算config中包括的数据集的统计信息, 包括max, min, q01, q99, mean, std.
+
+如果运行上述代码时报OOM错误的情况, 这种时候可以改成运行另一个脚本:
+```bash
+cd Evo_1/
+python dataset/compute_normstats_streaming.py dataset/config.yaml --action_horizon 50
+```
+
+### Step 3 Start Training
+1. 首先修改数据集cache地址: [cache_dir](Evo_1/dataset/lerobot_dataset_pretrain_mp.py#L254). **根据你的需要修改地址即可**, 模型生成的数据cache会保存到那里去.
+2. 保险起见, 在终端运行一遍
+   ```bash
+   accelerate config
+   ```
+   进行配置. 详细配置方法可以参考这个 [setup guide](deepspeed_setup_example.txt).
+3. 然后启动训练, 训练分两阶段. 直接复制下方的指令运行即可. **不过要修改`save_dir`为真实需要保存到的地址**.
+
+#### Stage1:
+```bash
+conda activate Evo1
+
+cd Evo_1/
+
+accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_la2vla_libero_only_stage1 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 10000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage1
+```
+
+#### Stage2:
+```bash
+conda activate Evo1
+
+cd Evo_1/
+
+accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_la2vla_libero_only_stage2 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 5000 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_vlm --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage2 --resume --resume_pretrain --resume_path /your/path/checkpoints/stage1/step_10000
+```
+
+
+#### (Optional) Resume
+如果因为某些原因训练中断了, 需要恢复训练, 可以运行如下指令(以stage2为例). 核心区别就在于删除了`--resume_pretrain`, 并修改了`--resume_path`的路径. 示例如下：
+
+```bash
+accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Your_own_name --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_vlm --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/to/save/the/checkpoints/stage2 --resume  --resume_path /the/checkpoint/path/you/want/to/resume/from/step_20000
+```
+
+<br>
+
+
+----
+**以下为本次实验暂时不需要的部分，仅保留以供未来可能的使用，跑代码时可以不用看后面的部分.**
+
 ##  Simulation Benchmark
 
 ### 🧪 Meta-World Benchmark
 
-### 1️⃣ Prepare the environment for Meta-World
+### 1 Prepare the environment for Meta-World
 
 ```bash
 conda create -n metaworld python=3.10 -y
@@ -78,7 +137,7 @@ pip install packaging
 pip install huggingface_hub
 ```
 
-### 2️⃣ Model Preparation
+### 2 Model Preparation
 
 ### 📥 2.1 Download Model Weight
 
@@ -179,262 +238,16 @@ cd LIBERO_evaluation
 python libero_client_4tasks.py
 ```
 
-## 🧠 Training on Your Own Dataset
 
-We support **lerobot v2.1** format, please convert your data to this format.
-
-We use MetaWorld Dataset here as an example.
-
-### 📥 1. Download Dataset
-
+Step 5 Inference
+因为模型在动作空间上进行了修改, 所以在推理时也需要针对具体下游任务做一些微小的调整. 推理时  
 ```bash
-mkdir Evo1_training_dataset/
+port = 9000
 
-cd Evo1_training_dataset/
-
-GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/MINT-SJTU/Evo1_MetaWorld_Dataset
-
-cd Evo1_MetaWorld_Dataset/
-
-git lfs pull
+# Specialized for different downstream tasks
+arm_key = "franka_ee_pose_delta" # Keep the same name as in your norm_stats.json, which is usually the same as the arm name in config.yaml
+dataset_key = "libero_10_no_noops_lerobot"
 ```
+其中arm_key和dataset_key需要与config.yaml文件里相应机械臂-数据集的键名保持一致. (这点很重要, 不然就会发生归一化的错误)
 
-### ✏️ 2 Modify config
-
-### ✏️ 2.1 Modify config.yaml
-
-You need to modify the [config.yaml](Evo_1/dataset/config.yaml)
-
-This is used to set the dataset path and the camera mapping.
-
-### ✏️ 2.2 Set the cache path
-
-You need to change the [cache_dir](Evo_1/dataset/lerobot_dataset_pretrain_mp.py#L174)
-
-Set the cache path so the dataset can be loaded from .pkl files next time for faster loading.
-
-### 🚀 3 Start Training
-
-We use the two-stage training paradigm.
-
-### 🚀 3.1 Setup deepspeed
-
-```bash
-accelerate config     
-```
-You can check this [setup guide](deepspeed_setup_example.txt)
-
-<br>
-
-### 🚀 3.2 Stage 1
-
-We only train the integration module and action expert in stage 1.   
-
-If you are training with multiple GPU, set --num_processes to the GPU number.  
-You need to change the --run_name,--save_dir,--resume_path base on your own config.
-
-```bash
-conda activate Evo1
-
-cd Evo_1/
-
-accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_metaworld_stage1 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 5000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage1
-```
-<br>
-
-### 🚀 3.3 Stage 2
-We perform Full-scale training in stage 2.   
-
-```bash
-conda activate Evo1
-
-cd Evo_1/
-
-accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_metaworld_stage2 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_vlm --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage2 --resume --resume_pretrain --resume_path /your/path/checkpoints/stage1/step_5000
-```
-
-<br>
-
-### 🚀 3.4 (Optional) Resume
-If you want to resume the training process, you can use the following command (we use stage 2 as an example):
-
-```bash
-accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Your_own_name --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_vlm --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/to/save/the/checkpoints/ --resume  --resume_path /the/checkpoint/path/you/want/to/resume/from/step_20000
-```
-
-
-## 🦾 4. Inference in Your Own Embodiment
-We provide an example of inference client script [Evo1_client_xarm6](Evo_1/scripts/Evo1_client_xarm6.py) for xArm6.
-
-The key is to construct an observation dict and pass it to the server.
-```bash
-
-      obs = {
-            # You need to change the image size to 448x448 before send in obs
-            "image": [base_proc.tolist(), wrist_proc.tolist(), dummy_proc.tolist()],  
-            # This shows which image is valid.
-            "image_mask": [int(i) for i in [1, 1, 0]],
-            # This is the state of the robot.
-            "state": state.astype(float).tolist(),
-            # This is the action mask that shows which action is valid.
-            "action_mask": [[int(i) for i in action_mask[0]]],
-            # This is the instruction of the task
-            "prompt": task_instruction
-
-      }
-
-      try:
-            # Send the observation to the server
-            await ws.send(json.dumps(obs))
-            result = await ws.recv()
-            # Get the action chunk
-            action_chunk = torch.tensor(json.loads(result))
-            
-            
-      except Exception as e:
-            print(f"❌ Inference Error: {e}")
-            await asyncio.sleep(0.5)
-            continue
-
-
-```
-## 🤖 5.Inference in Lerobot SO100/SO101
-
-We add our policy in /so100_evo1/lerobot-main/src/lerobot/policies/evo1/
-
-### 🔧 5.1 Environment Setup for Collecting LeRobot v2.1 Data 
-
-The environment for data collection is different from the environment used for evaluation, because collecting demonstrations requires compatibility with the LeRobot v2.1 dataset format.
-```bash
-
-# Create and activate the conda environment for data collection
-conda create -y -n lerobot python=3.10
-conda activate lerobot
-
-# Clone the LeRobot repository
-git clone https://github.com/huggingface/lerobot.git
-cd lerobot
-
-# Checkout the version compatible with v2.1 data format
-git checkout v0.3.2
-
-pip install -e .
-
-pip install -e ".[feetech]"
-```
-
-### 🔧 5.2 Environment Setup for Evaluation
-```bash
-#Prepare the environment for Evo1_SO100
-cd Evo_1/so100_evo1/
-
-conda create -n Evo1_SO100 python=3.10
-
-conda activate Evo1_SO100
-
-#Install FlashAttention
-wget https://ghproxy.net/https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.7cxx11abiTRUE-cp310-cp310-linux_x86_64.whl
-
-pip install flash_attn-2.8.3+cu12torch2.7cxx11abiTRUE-cp310-cp310-linux_x86_64.whl
-
-#Install LeRobot
-conda install ffmpeg -c conda-forge
-
-cd lerobot-main
-
-pip install -e.
-
-pip install -e ".[feetech]"
-
-cd Evo_1/so100_evo1/
-
-#Set your own LEROBOT_HOME which include the calibration file of so100
-export HF_LEROBOT_HOME="Adress of your own LEROBOT_HOME"
-
-pip install transformers accelerate
-
-pip install timm
-```
-### ✏️ 5.3 Checkpoint modification
-
-After you trained your model, you need to modify the checkpoint file to make it compatible with Lerobot SO100.
-
-#### 5.3.1 Change the name of the config file
-Rename the original file "config.json" to "model_config.json"
-
-#### 5.3.2 Change camera name and image shape
-
-Create a new config.json based on model_config.json.
-
-We provide an example in [SO100_example_checkpoint](https://huggingface.co/MINT-SJTU/Evo1_SO100/tree/main)
-```bash
-hf download MINT-SJTU/Evo1_SO100 --local-dir /path/to/save/checkpoint/
-```
-
-
-
-The key is to change the camera name, image shape and rewrite the config.json to satisfy the Lerobot framework.
-
-### 🚀 5.4 Run the Lerobot SO100/SO101
-
-```bash
-#Run the command
-cd Evo-1/so100_evo1
-
-lerobot-record \
-    --robot.type=so100_follower \
-    --robot.port=/dev/ttyACMXXXXXXX \
-    --robot.id=your_so100_follower_arm_id \
-    --robot.cameras="{ 
-      front: {type: opencv, index_or_path: 2, width: 640, height: 480, fps: 30},
-      wrist: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}
-    }" \
-    --display_data=true \
-    --dataset.repo_id=${HF_USER}/eval_evo1 \
-    --dataset.single_task="prompt of your task" \
-    --policy.path= /path/of/your/checkpoint/
-
-#Command example
-lerobot-record \
-    --robot.type=so100_follower \
-    --robot.port=/dev/ttyACM1 \
-    --robot.id=new_follower_arm \
-    --robot.cameras="{ 
-      front_env: {type: opencv, index_or_path: 2, width: 640, height: 480, fps: 30},
-      side_env: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}
-    }" \
-    --display_data=true \
-    --dataset.repo_id=yinxinyuchen/eval_evo1 \
-    --dataset.single_task="Grab the green cube and put the cube in the green box" \
-    --policy.path=/home/dell/step_20000/
-```
-For reference, we also provide a recording that demonstrates how to evaluate Evo1 on SO100/SO101.
-If you already have a trained checkpoint, please refer to the following links: \
-[YouTube](https://www.youtube.com/watch?v=YzwkllipxXE) \
-[bilibili](https://www.bilibili.com/video/BV1cg2QBhErT/?vd_source=17e6e0b7820cb5c4caae006748e7551e)
-
-## 📚 Citation
-```bash
-@article{lin2025evo,
-  title={Evo-1: Lightweight Vision-Language-Action Model with Preserved Semantic Alignment},
-  author={Lin, Tao and Zhong, Yilei and Du, Yuxin and Zhang, Jingjing and Liu, Jiting and Chen, Yinxinyu and Gu, Encheng and Liu, Ziyan and Cai, Hongyi and Zou, Yanwen and others},
-  journal={arXiv preprint arXiv:2511.04555},
-  year={2025}
-}
-```
-
-
-## 📬 Contact
-
-If you encounter any issues or have suggestions,  
-please open an issue or start a discussion on GitHub.  
-We sincerely welcome your feedback and contributions.
-
-You can also scan the QR code below to connect with me or join chatting group on WeChat:
-
-
-<p align="center">
-<img src="readme_pics/taolin.jpg" width="200" height="300">
-<img src="readme_pics/wechat_group.jpg" width="200" height="300">
-  
-</p>
+在下游任务的client脚本中也可能需要做一些修改. client发送和接收到的都是原始的state或action, 归一化和反归一化都发生在server中. 但是client收到的动作是相对动作空间中的动作, 因此, 如果数据集原本使用的是绝对动作空间中的动作, 就需要在client的脚本中增加一个逻辑: 把模型返回的相对动作通过累加法转换回绝对动作. 此外, 对ckpt_name和port进行的修改都和Evo1原版一致.

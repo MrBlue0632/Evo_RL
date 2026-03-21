@@ -251,7 +251,7 @@ class LeRobotDataset(Dataset):
 
 
         if cache_dir is None:
-            self.cache_dir = Path("/home/tomoon/codes/Evo-VLA/train_data_cache") # Need to change to your own path
+            self.cache_dir = Path("/the/path/to/your/train_data_cache") # Need to change to your own path
         else:
             self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)

@@ -462,6 +462,10 @@ def train(config):
             "action_head": model.action_head
         })
 
+    vision_masked = get_with_warning(config, "vision_masked", False)
+    if vision_masked and accelerator.is_main_process:
+        logging.info("Vision masking is enabled: all image masks will be set to 0 during training.")
+
     # === Training Loop ===
     while step < max_steps:
         for batch in tqdm(dataloader, desc="Training", disable=not accelerator.is_main_process):
@@ -470,6 +474,8 @@ def train(config):
             prompts = batch["prompts"]
             images_batch = batch["images"]
             image_masks = batch["image_masks"]
+            if vision_masked:
+                image_masks = torch.zeros_like(image_masks)
             states = batch["states"].to(dtype=torch.bfloat16)
             actions_gt = batch["actions"].to(dtype=torch.bfloat16)
             action_mask = batch["action_mask"]
@@ -591,6 +597,7 @@ if __name__ == "__main__":
     parser.add_argument("--image_size", type=int, default=448)
     parser.add_argument("--binarize_gripper", action="store_true", default=False, help="Whether to binarize gripper state/action (default: False).")
     parser.add_argument("--use_augmentation", action="store_true", help="Enable data augmentation on images")
+    parser.add_argument("--vision_masked", action="store_true", help="Mask out all visual inputs during training by forcing image masks to 0")
 
     # Training
     parser.add_argument("--lr", type=float, default=1e-5)
@@ -614,6 +621,8 @@ if __name__ == "__main__":
 
     # Finetuning
     parser.add_argument("--finetune_vlm", action="store_true")
+    parser.add_argument("--finetune_language_model", action="store_true", help="Selectively finetune VLM language branch")
+    parser.add_argument("--finetune_vision_model", action="store_true", help="Selectively finetune VLM vision branch and visual projector (mlp1)")
     parser.add_argument("--finetune_action_head", action="store_true")
 
     # Misc
