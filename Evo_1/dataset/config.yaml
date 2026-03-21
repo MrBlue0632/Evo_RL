@@ -8,7 +8,7 @@ datasets_manifiest: libero_4suite_only_la2vla.pkl # Example: dataset_manifest_ee
 data_groups:
   franka_ee_pose_delta:
     libero_10_no_noops_lerobot:
-      path: /the/path/to/your/libero_10_dataset
+      path: /the/path/to/your/libero_10_dataset # example: /home/dell/code/Evo1-LA2VLA/Evo1_training_dataset/libero_seg_clean/10
       view_map:
         image_1: observation.images.image
         image_2: observation.images.wrist_image

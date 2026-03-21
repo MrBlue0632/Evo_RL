@@ -1,16 +1,5 @@
 
 # Evo-1 LA2VLA
-
-[![📄 Paper](https://img.shields.io/badge/arXiv-Paper-red)](https://arxiv.org/abs/2511.04555)  
-
-[![🤗 HuggingFace Models](https://img.shields.io/badge/HuggingFace-Evo1_MetaWorld_Model-yellow)](https://huggingface.co/MINT-SJTU/Evo1_MetaWorld/tree/main)  
-
-[![🤗 HuggingFace Models](https://img.shields.io/badge/HuggingFace-Evo1_LIBERO_Model-yellow)](https://huggingface.co/MINT-SJTU/Evo1_LIBERO/tree/main) 
-
-[![📦 Dataset](https://img.shields.io/badge/HuggingFace-Dataset_MetaWorld-orange)](https://huggingface.co/datasets/MINT-SJTU/Evo1_MetaWorld_Dataset/tree/main)  
-
-
-[![🌍 Website](https://img.shields.io/badge/Github-Website-green)](https://mint-sjtu.github.io/Evo-1.io/)  
   
 
 请按照下面的部分进行训练：先根据Installation的指示安装Evo1的环境（若已装过，直接跳过即可），然后按照Training的步骤下载数据集，并开展训练。
@@ -44,15 +33,15 @@ MAX_JOBS=64 pip install -v flash-attn --no-build-isolation
 ## 🧠 Training
 ### Step 1 数据集配置
 #### Step1.1 下载数据集
-首先, 需要下载用于预训练的数据集, 假设你初始在项目主目录下, 然后运行相应指令:
+首先, 需要下载用于预训练的数据集, 假设你初始在项目主目录下, 然后运行下面的指令下载数据集
 ```bash
 mkdir Evo1_training_dataset/
 
 cd Evo1_training_dataset/
 
-GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/MINT-SJTU/Evo1_MetaWorld_Dataset
+GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/sixpigs1/libero_seg_clean
 
-cd Evo1_MetaWorld_Dataset/
+cd libero_seg_clean/
 
 git lfs pull
 
@@ -86,15 +75,17 @@ python dataset/compute_normstats_streaming.py dataset/config.yaml --action_horiz
    accelerate config
    ```
    进行配置. 详细配置方法可以参考这个 [setup guide](deepspeed_setup_example.txt).
-3. 然后启动训练, 训练分两阶段. 直接复制下方的指令运行即可. **不过要修改`save_dir`为真实需要保存到的地址**.
+3. 然后启动训练, 训练分两阶段. 直接复制下方的指令运行即可. **不过需要修改`save_dir`为真实需要保存模型checkpoints到的地址**, 然后在stage 2时也需要**修改`--resume_path`为stage 1保存的模型权重的地址**.
+4. 此外, 如果训练时使用的机器是多卡的, 则`--num_processes`选项也需要修改, 例如8卡机器需要修改`num_processes`为8.
 
+> 注: 这里提供的指令是已经添加了视觉屏蔽且仅微调语言模型部分的. 即LA训练的指令.
 #### Stage1:
 ```bash
 conda activate Evo1
 
 cd Evo_1/
 
-accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_la2vla_libero_only_stage1 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 10000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage1
+accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_la2vla_libero_only_stage1 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 10000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_action_head --disable_wandb --vision_masked --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage1
 ```
 
 #### Stage2:
@@ -103,7 +94,7 @@ conda activate Evo1
 
 cd Evo_1/
 
-accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_la2vla_libero_only_stage2 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 5000 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_vlm --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage2 --resume --resume_pretrain --resume_path /your/path/checkpoints/stage1/step_10000
+accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_la2vla_libero_only_stage2 --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 5000 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_language_model --finetune_action_head --disable_wandb --vision_masked --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/stage2 --resume --resume_pretrain --resume_path /your/path/checkpoints/stage1/step_10000
 ```
 
 
@@ -111,7 +102,7 @@ accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_
 如果因为某些原因训练中断了, 需要恢复训练, 可以运行如下指令(以stage2为例). 核心区别就在于删除了`--resume_pretrain`, 并修改了`--resume_path`的路径. 示例如下：
 
 ```bash
-accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Your_own_name --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_vlm --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/to/save/the/checkpoints/stage2 --resume  --resume_path /the/checkpoint/path/you/want/to/resume/from/step_20000
+accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Your_own_name --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 2500 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_language_model --finetune_action_head --disable_wandb --vision_masked --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/to/save/the/checkpoints/stage2 --resume  --resume_path /the/checkpoint/path/you/want/to/resume/from/step_20000
 ```
 
 <br>
