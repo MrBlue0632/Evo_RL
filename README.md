@@ -107,6 +107,87 @@ accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_
 
 <br>
 
+### Step 4 Finetune on LIBERO
+本步骤使用标准 LIBERO 的 LeRobot 格式数据集进行微调。需要先跑通完整的1-3步骤, 然后拿Step 3 stage 2得到的模型检查点进行下面的微调步骤.
+
+#### Step 4.1 下载标准 LIBERO 四个数据集
+假设你当前在项目根目录下：
+
+```bash
+mkdir -p Evo1_training_dataset/libero_standard
+cd Evo1_training_dataset/libero_standard
+
+# 1) spatial
+GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/IPEC-COMMUNITY/libero_spatial_no_noops_1.0.0_lerobot
+cd libero_spatial_no_noops_1.0.0_lerobot
+git lfs pull
+cd ..
+
+# 2) object
+GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/IPEC-COMMUNITY/libero_object_no_noops_1.0.0_lerobot
+cd libero_object_no_noops_1.0.0_lerobot
+git lfs pull
+cd ..
+
+# 3) goal
+GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/IPEC-COMMUNITY/libero_goal_no_noops_1.0.0_lerobot
+cd libero_goal_no_noops_1.0.0_lerobot
+git lfs pull
+cd ..
+
+# 4) libero_10
+GIT_LFS_SKIP_SMUDGE=1 git clone https://huggingface.co/datasets/IPEC-COMMUNITY/libero_10_no_noops_1.0.0_lerobot
+cd libero_10_no_noops_1.0.0_lerobot
+git lfs pull
+cd ../../..
+```
+
+#### Step 4.2 修改数据配置
+编辑 `Evo_1/dataset/config.yaml`，将四个数据集的 `path` 改成你本地真实路径。方法与前面类似, 得到的路径示例如下:
+
+```yaml
+libero_spatial_no_noops_lerobot:
+    path: /your/path/Evo1_training_dataset/libero_standard/libero_spatial_no_noops_1.0.0_lerobot
+libero_object_no_noops_lerobot:
+    path: /your/path/Evo1_training_dataset/libero_standard/libero_object_no_noops_1.0.0_lerobot
+libero_goal_no_noops_lerobot:
+    path: /your/path/Evo1_training_dataset/libero_standard/libero_goal_no_noops_1.0.0_lerobot
+libero_10_no_noops_lerobot:
+    path: /your/path/Evo1_training_dataset/libero_standard/libero_10_no_noops_1.0.0_lerobot
+```
+
+> 注意：建议保留现有数据集键名（如 `libero_10_no_noops_lerobot`）不变，只改 `path`，这样和训练/推理脚本的 `dataset_key` 更一致。
+
+#### Step 4.3 计算 norm_stats
+在 `Evo_1/` 目录下运行：
+
+```bash
+cd Evo_1/
+python dataset/compute_normstats.py dataset/config.yaml --action_horizon 50
+```
+
+如果显存或内存不够，改用流式版本：
+
+```bash
+cd Evo_1/
+python dataset/compute_normstats_streaming.py dataset/config.yaml --action_horizon 50
+```
+
+#### Step 4.4 启动 LIBERO 微调
+训练方式和 Step 3 一致，不过这里直接进行第二阶段的训练即可. 你还是**需要修改下面命令中的 `resume_path` 和 `save_dir`**. `resume_path`就写在Step 3 stage 2中得到的最后那个模型检查点的地址.
+
+
+```bash
+conda activate Evo1
+cd Evo_1/
+
+accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_config.json scripts/train.py --run_name Evo1_la2vla_libero_only_finetune --action_head flowmatching --use_augmentation --lr 1e-5 --dropout 0.2 --weight_decay 1e-3 --batch_size 16 --image_size 448 --max_steps 80000 --log_interval 10 --ckpt_interval 5000 --warmup_steps 1000 --grad_clip_norm 1.0 --num_layers 8 --horizon 50 --finetune_vlm --finetune_action_head --disable_wandb --vlm_name OpenGVLab/InternVL3-1B --dataset_config_path dataset/config.yaml --per_action_dim 24 --state_dim 24 --save_dir /your/path/checkpoints/la2vla_libero_only_finetune --resume --resume_pretrain --resume_path /your/path/checkpoints/libero_pretrain_ckpt/step_80000
+```
+
+> 多卡训练时请同步调整 `--num_processes`（例如 8 卡设为 8）。
+
+<br>
+完成以上4步以后就得到可用的最终模型检查点了.
 
 ----
 **以下为本次实验暂时不需要的部分，仅保留以供未来可能的使用，跑代码时可以不用看后面的部分.**
