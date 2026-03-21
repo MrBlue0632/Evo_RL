@@ -143,20 +143,52 @@ cd ../../..
 ```
 
 #### Step 4.2 修改数据配置
-编辑 `Evo_1/dataset/config.yaml`，将四个数据集的 `path` 改成你本地真实路径。方法与前面类似, 得到的路径示例如下:
+编辑 `Evo_1/dataset/config.yaml`. 先整个文件替换为如下内容: 
+> 核心就是修改了一下 data_groups下面的键名. 如果你不想破坏原本的配置文件, 你也可以选择按照下面的内容, 仅修改datasets_manifiest, 并将原本的data_groups下的键名注释掉, 复制上新的键名.
 
 ```yaml
-libero_spatial_no_noops_lerobot:
-    path: /your/path/Evo1_training_dataset/libero_standard/libero_spatial_no_noops_1.0.0_lerobot
-libero_object_no_noops_lerobot:
-    path: /your/path/Evo1_training_dataset/libero_standard/libero_object_no_noops_1.0.0_lerobot
-libero_goal_no_noops_lerobot:
-    path: /your/path/Evo1_training_dataset/libero_standard/libero_goal_no_noops_1.0.0_lerobot
-libero_10_no_noops_lerobot:
-    path: /your/path/Evo1_training_dataset/libero_standard/libero_10_no_noops_1.0.0_lerobot
-```
+max_action_dim: 24
+max_state_dim: 24
+max_views: 3
+normalization_type: bounds # options: bounds, normal, bounds_q99
+datasets_manifiest: libero_4suite_only_standard.pkl # Example: dataset_manifest_eef_libero_10_lerobot21.pkl
 
-> 注意：建议保留现有数据集键名（如 `libero_10_no_noops_lerobot`）不变，只改 `path`，这样和训练/推理脚本的 `dataset_key` 更一致。
+data_groups:
+  franka_ee_pose_delta:
+    libero_10_no_noops_lerobot:
+      path: /the/path/to/your/libero_10_dataset # example: /your/path/to/Evo1-LA2VLA/Evo1_training_dataset/libero_standard/libero_10_no_noops_1.0.0_lerobot
+      view_map:
+        image_1: observation.images.image
+        image_2: observation.images.wrist_image
+      use_delta_action: False
+      process_suite: franka_ee_pose # must set
+
+    libero_goal_no_noops_lerobot:
+      path: /the/path/to/your/libero_goal_dataset
+      view_map:
+        image_1: observation.images.image
+        image_2: observation.images.wrist_image
+      use_delta_action: False
+      process_suite: franka_ee_pose
+
+    libero_object_no_noops_lerobot:
+      path: /the/path/to/your/libero_object_dataset
+      view_map:
+        image_1: observation.images.image
+        image_2: observation.images.wrist_image
+      use_delta_action: False
+      process_suite: franka_ee_pose
+
+    libero_spatial_no_noops_lerobot:
+      path: /the/path/to/your/libero_spatial_lerobot
+      view_map:
+        image_1: observation.images.image
+        image_2: observation.images.wrist_image
+      use_delta_action: False
+      process_suite: franka_ee_pose
+```
+然后将四个数据集的 `path` 改成刚刚下载的新数据集的真实本地路径。方法与前面类似. 
+
 
 #### Step 4.3 计算 norm_stats
 在 `Evo_1/` 目录下运行：
