@@ -477,20 +477,19 @@ def train(config):
             image_masks = batch["image_masks"]
             if vision_masked:
                 image_masks = torch.zeros_like(image_masks)
-            states = batch["states"].to(dtype=torch.bfloat16)
-            actions_gt = batch["actions"].to(dtype=torch.bfloat16)
+            states = batch["states"].to(dtype=torch.float32)
+            actions_gt = batch["actions"].to(dtype=torch.float32)
             action_mask = batch["action_mask"]
             state_mask = batch["state_mask"]
             embodiment_ids = batch["embodiment_ids"]
             fused_tokens_list = []
             
-            for prompt, images, image_mask in zip(prompts, images_batch, image_masks):
-                fused = model.get_vl_embeddings(images=images, image_mask=image_mask, prompt=prompt, return_cls_only=False)
-                fused_tokens_list.append(fused.to(dtype=torch.bfloat16))
-            
-            fused_tokens = torch.cat(fused_tokens_list, dim=0)
-
-            with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+            with accelerator.autocast():
+                for prompt, images, image_mask in zip(prompts, images_batch, image_masks):
+                    fused = model.get_vl_embeddings(images=images, image_mask=image_mask, prompt=prompt, return_cls_only=False)
+                    fused_tokens_list.append(fused)
+                
+                fused_tokens = torch.cat(fused_tokens_list, dim=0)
 
                 pred_velocity, noise = model(fused_tokens, state=states, actions_gt=actions_gt, action_mask=action_mask)
                 
@@ -507,7 +506,7 @@ def train(config):
 
             action_mask = action_mask.view(action_mask.shape[0], -1).to(dtype=pred_velocity.dtype)
             pred_velocity_mask = pred_velocity * action_mask
-            loss = loss_fn(pred_velocity_mask, target_velocity)
+            loss = loss_fn(pred_velocity_mask.float(), target_velocity.float())
             scale_factor = action_mask.numel() / (action_mask.sum() + 1e-8)
             loss = loss * scale_factor
             

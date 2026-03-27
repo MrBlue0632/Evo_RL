@@ -248,6 +248,6 @@ class InternVL3Embedder(nn.Module):
             output_hidden_states=True,
             return_dict=True,
         )
-        fused_hidden = outputs.hidden_states[-1].to(torch.float32)
+        fused_hidden = outputs.hidden_states[-1]
 
         return fused_hidden[:, 0, :] if return_cls_only else fused_hidden
