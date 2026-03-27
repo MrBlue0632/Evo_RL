@@ -25,6 +25,9 @@ import warnings
 
 accelerator = Accelerator()
 
+torch.backends.cudnn.benchmark = True
+torch.backends.cuda.matmul.allow_tf32 = True
+
 def get_with_warning(config: dict, key: str, default):
     if key in config:
         return config[key]
@@ -329,9 +332,7 @@ def get_optimizer_momentum_norm(optimizer: torch.optim.Optimizer, accelerator) -
     compute L2 norm of optimizer momentum buffers (first order exp_avg for AdamW)
     Works with accelerate-wrapped optimizers.
     """
-    # 更可靠的方式：直接访问 optimizer 的内部
     if hasattr(optimizer, 'optimizer'):
-        # AcceleratedOptimizer 包装了原始优化器
         base_optimizer = optimizer.optimizer
         print("Detected AcceleratedOptimizer wrapper.")
     else:
