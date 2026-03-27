@@ -174,17 +174,19 @@ class FlowmatchingActionHead(nn.Module):
             num_categories = getattr(config, "num_categories", num_categories)
             self.config = config
         else:
-            from types import SimpleNamespace
-            self.config = SimpleNamespace(embed_dim=embed_dim, hidden_dim=hidden_dim,
-                                          action_dim=action_dim, horizon=horizon,
-                                          num_heads=num_heads, num_layers=num_layers,
-                                          dropout=dropout, num_inference_timesteps=num_inference_timesteps,
-                                          num_categories=num_categories)
+            from config import EvoConfig
+            self.config = EvoConfig(
+                embed_dim=embed_dim, hidden_dim=hidden_dim,
+                action_horizon=horizon, per_action_dim=per_action_dim,
+                num_heads=num_heads, num_layers=num_layers,
+                dropout=dropout, num_inference_timesteps=num_inference_timesteps,
+                num_categories=num_categories
+            )
         print(f"num_inference_timesteps {num_inference_timesteps}")
         self.embed_dim = embed_dim
         self.horizon = horizon
-        self.per_action_dim = config.per_action_dim
-        self.action_dim = config.action_dim
+        self.per_action_dim = getattr(self.config, "per_action_dim", per_action_dim)
+        self.action_dim = getattr(self.config, "action_dim", action_dim)
 
 
         self.time_pos_enc = SinusoidalPositionalEncoding(embed_dim, max_len=1000)
@@ -223,6 +225,8 @@ class FlowmatchingActionHead(nn.Module):
                                                                hidden_dim=embed_dim,  
                                                                horizon=horizon,
                                                                num_categories=num_categories)
+        else:
+            self.single_action_proj = nn.Linear(self.per_action_dim, self.embed_dim)
 
     def forward(self, fused_tokens: torch.Tensor, state: torch.Tensor = None,
                 actions_gt: torch.Tensor = None, embodiment_id: torch.LongTensor = None, 
@@ -282,9 +286,6 @@ class FlowmatchingActionHead(nn.Module):
      
             action_tokens = self.action_encoder(action_intermediate_seq, embodiment_id)  
         else:
-
-            if not hasattr(self, "single_action_proj"):
-                self.single_action_proj = nn.Linear(self.per_action_dim, self.embed_dim).to(device)
             action_tokens = self.single_action_proj(action_intermediate_seq) 
 
         x = action_tokens  
@@ -296,10 +297,6 @@ class FlowmatchingActionHead(nn.Module):
         if self.horizon > 1:
  
             x_flat = x.reshape(B, -1)  
-
-            if not hasattr(self, "seq_pool_proj"):
-              
-                self.seq_pool_proj = nn.Linear(self.horizon * self.embed_dim, self.embed_dim).to(device)
             x_pooled = self.seq_pool_proj(x_flat)  
         else:
           
@@ -336,13 +333,11 @@ class FlowmatchingActionHead(nn.Module):
 
         if self.horizon > 1:
             action_seq = action.view(B, self.horizon, per_action_dim)
-
         else:
             action_seq = action.view(B, 1, per_action_dim)
 
-        action_mask = action_mask.view(B, 1, per_action_dim).repeat(1,self.horizon,1)
-
         if action_mask is not None:
+            action_mask = action_mask.view(B, 1, per_action_dim).repeat(1, self.horizon, 1)
             action_mask = action_mask.to(dtype=action_seq.dtype, device=action_seq.device)
             assert action_mask.shape == action_seq.shape, f"action_mask shape {action_mask.shape} != noise shape {action_seq.shape}"
             action_seq = action_seq * action_mask
@@ -364,12 +359,7 @@ class FlowmatchingActionHead(nn.Module):
                 action_seq = action_seq * action_mask
                 action_tokens = self.action_encoder(action_seq, embodiment_id) 
             else:
-                if hasattr(self, "single_action_proj"):
-                    action_tokens = self.single_action_proj(action_seq)  
-                else:
-
-                    self.single_action_proj = nn.Linear(per_action_dim, self.embed_dim).to(device)
-                    action_tokens = self.single_action_proj(action_seq)
+                action_tokens = self.single_action_proj(action_seq)
 
             x = action_tokens
             for block in self.transformer_blocks:
@@ -378,12 +368,7 @@ class FlowmatchingActionHead(nn.Module):
 
             if self.horizon > 1:
                 x_flat = x.reshape(B, -1)
-                if hasattr(self, "seq_pool_proj"):
-                    x_pooled = self.seq_pool_proj(x_flat)
-                else:
-                   
-                    self.seq_pool_proj = nn.Linear(self.horizon * self.embed_dim, self.embed_dim).to(device)
-                    x_pooled = self.seq_pool_proj(x_flat)
+                x_pooled = self.seq_pool_proj(x_flat)
             else:
                 x_pooled = x.squeeze(1)
          
