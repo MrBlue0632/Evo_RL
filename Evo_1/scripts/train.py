@@ -21,17 +21,13 @@ import json
 import shutil
 from torch.optim import AdamW
 
+from config import EvoConfig
 import warnings
 
 accelerator = Accelerator()
 
-def get_with_warning(config: dict, key: str, default):
-    if key in config:
-        return config[key]
-    else:
-        warnings.warn(f"'{key}' not found in config, using default: {default!r}")
-        return default
-
+torch.backends.cudnn.benchmark = True
+torch.backends.cuda.matmul.allow_tf32 = True
 
 def inspect_named_submodules(module_dict: dict, verbose: bool = True):
 
@@ -113,43 +109,44 @@ def setup_logging(log_dir: str) -> str:
         logging.info(f"Logging to: {log_path}")
     return log_path
 
-def init_wandb(config: dict, accelerator: Accelerator):
+def init_wandb(config: EvoConfig, accelerator: Accelerator):
 
     if accelerator.is_main_process:
-        if get_with_warning(config, "disable_wandb", False):
+        if config.disable_wandb:
             os.environ["WANDB_MODE"] = "disabled"
 
         wandb.init(
-            project=get_with_warning(config, "wandb_project", "default_run"),
-            name=get_with_warning(config, "run_name", "default_run"),
-            config=config,
-            dir=get_with_warning(config, "save_dir", "checkpoints"),
+            project=config.wandb_project,
+            name=config.run_name,
+            config=config.to_dict(),
+            dir=config.save_dir,
             mode="offline",
         )
 
         wandb.define_metric("step")
         wandb.define_metric("*", step_metric="step")
 
-def init_swanlab(config: dict, accelerator: Accelerator):
+def init_swanlab(config: EvoConfig, accelerator: Accelerator):
 
     if accelerator is None or accelerator.is_main_process:
         swanlab.init(
-            project=config.get("wandb_project", "default_run"),
-            name=config.get("run_name", "default_run"),
-            config=config
+            project=config.wandb_project,
+            name=config.run_name,
+            config=config.to_dict()
         )
 
-def prepare_dataset(config: dict) -> torch.utils.data.Dataset:
-    dataset_type = get_with_warning(config, "dataset_type", "lerobot")
-    image_size = get_with_warning(config, "image_size", 448)
-    max_samples = get_with_warning(config, "max_samples_per_file", None)
-    horizon = get_with_warning(config, "horizon", 50)
-    binarize_gripper = get_with_warning(config, "binarize_gripper", False)
-    use_augmentation = get_with_warning(config, "use_augmentation", False)
+def prepare_dataset(config: EvoConfig) -> torch.utils.data.Dataset:
+    dataset_type = config.dataset_type
+    image_size = config.image_size
+    max_samples = config.max_samples_per_file
+    horizon = config.horizon
+    binarize_gripper = config.binarize_gripper
+    use_augmentation = config.use_augmentation
+    
     if dataset_type == "lerobot":
         from dataset.lerobot_dataset_pretrain_mp import LeRobotDataset 
         import yaml
-        with open(config.get("dataset_config_path"), 'r') as f:
+        with open(config.dataset_config_path, 'r') as f:
             dataset_config = yaml.safe_load(f)
 
         dataset = LeRobotDataset(
@@ -163,13 +160,13 @@ def prepare_dataset(config: dict) -> torch.utils.data.Dataset:
     else:
         raise ValueError(f"Unknown dataset_type: {dataset_type}")
     if accelerator is None or accelerator.is_main_process:
-        logging.info(f"Loaded {len(dataset)} samples from {config['data_paths']} ({dataset_type})")
+        logging.info(f"Loaded {len(dataset)} samples from {config.data_paths} ({dataset_type})")
     return dataset
 
 
-def prepare_dataloader(dataset, config: dict) -> DataLoader:
-    batch_size = get_with_warning(config, "batch_size", 8)
-    num_workers = get_with_warning(config, "num_workers", 8)
+def prepare_dataloader(dataset, config: EvoConfig) -> DataLoader:
+    batch_size = config.batch_size
+    num_workers = config.num_workers
 
     dataloader = DataLoader(
         dataset,
@@ -215,7 +212,7 @@ def log_training_step(step, loss, total_norm, momentum_norm, scheduler, dataload
             "optimizer/momentum_norm": momentum_norm.item(),
         })
 
-def save_checkpoint(save_dir, step, model_engine, loss, accelerator, config=None, norm_stats=None):
+def save_checkpoint(save_dir, step, model_engine, loss, accelerator, config: EvoConfig=None, norm_stats=None):
     tag = f"step_{step}"
     checkpoint_dir = os.path.join(save_dir, tag)
 
@@ -228,7 +225,7 @@ def save_checkpoint(save_dir, step, model_engine, loss, accelerator, config=None
     client_state = {
         "step": step,
         "best_loss": loss if isinstance(loss, float) else loss.item(),
-        "config": config,
+        "config": config.to_dict() if config else None,
     } if accelerator.is_main_process else {} 
 
     model_engine.save_checkpoint(save_dir, tag=tag, client_state=client_state)
@@ -237,7 +234,7 @@ def save_checkpoint(save_dir, step, model_engine, loss, accelerator, config=None
         if config is not None:
             config_path = os.path.join(checkpoint_dir, "config.json")
             with open(config_path, "w") as f:
-                json.dump(config, f, indent=2)
+                json.dump(config.to_dict(), f, indent=2)
 
         if norm_stats is not None:
             norm_stats_path = os.path.join(checkpoint_dir, "norm_stats.json")
@@ -329,9 +326,7 @@ def get_optimizer_momentum_norm(optimizer: torch.optim.Optimizer, accelerator) -
     compute L2 norm of optimizer momentum buffers (first order exp_avg for AdamW)
     Works with accelerate-wrapped optimizers.
     """
-    # 更可靠的方式：直接访问 optimizer 的内部
     if hasattr(optimizer, 'optimizer'):
-        # AcceleratedOptimizer 包装了原始优化器
         base_optimizer = optimizer.optimizer
         print("Detected AcceleratedOptimizer wrapper.")
     else:
@@ -362,11 +357,11 @@ def build_param_groups(model, wd):
     return [{"params": decay, "weight_decay": wd},
             {"params": no_decay, "weight_decay": 0.0}]
 
-def train(config):
+def train(config: EvoConfig):
 
 
     # === Set logging ===
-    save_dir = get_with_warning(config, "save_dir", "checkpoints")
+    save_dir = config.save_dir
     log_path = setup_logging(save_dir)
     
     # === WandB and Swanlab ===
@@ -374,7 +369,7 @@ def train(config):
     init_swanlab(config, accelerator)
 
     # === Debug mode ===
-    if get_with_warning(config, "debug", False):
+    if config.debug:
         torch.autograd.set_detect_anomaly(True)
 
     # === Dataset ===
@@ -388,8 +383,8 @@ def train(config):
     model.train()
     model.set_finetune_flags()
 
-    lr = get_with_warning(config, "lr", 1e-5)
-    wd = get_with_warning(config, "weight_decay", 1e-5)
+    lr = config.lr
+    wd = config.weight_decay
     optimizer = AdamW(build_param_groups(model, wd), lr=lr)
     if accelerator.is_main_process:
         logging.info(f"Optimizer=AdamW, lr={lr}, weight_decay={wd}")
@@ -403,8 +398,8 @@ def train(config):
     
     
     # === Warmup + Cosine Scheduler ===
-    max_steps = get_with_warning(config, "max_steps", 1000)
-    warmup_steps = get_with_warning(config, "warmup_steps", 300)
+    max_steps = config.max_steps
+    warmup_steps = config.warmup_steps
     
     # === loss function ===
     loss_fn = nn.MSELoss() 
@@ -415,14 +410,14 @@ def train(config):
     best_loss = float("inf")
     
     # === Logging and interval settings ===
-    log_interval = get_with_warning(config, "log_interval", 100)
-    ckpt_interval = get_with_warning(config, "ckpt_interval", 1000)
-    max_norm = get_with_warning(config, "grad_clip_norm", 1.0)
+    log_interval = config.log_interval
+    ckpt_interval = config.ckpt_interval
+    max_norm = config.grad_clip_norm
 
     # === Resume training from checkpoint ===
-    resume = get_with_warning(config, "resume", False)
-    resume_path = get_with_warning(config, "resume_path", None)
-    resume_pretrain = get_with_warning(config, "resume_pretrain", False)
+    resume = config.resume
+    resume_path = config.resume_path
+    resume_pretrain = config.resume_pretrain
 
     if resume != bool(resume_path):
         raise ValueError("Inconsistent resume configuration: --resume and --resume_path must be set together.")
@@ -462,7 +457,7 @@ def train(config):
             "action_head": model.action_head
         })
 
-    vision_masked = get_with_warning(config, "vision_masked", False)
+    vision_masked = config.vision_masked
     if vision_masked and accelerator.is_main_process:
         logging.info("Vision masking is enabled: all image masks will be set to 0 during training.")
 
@@ -476,20 +471,19 @@ def train(config):
             image_masks = batch["image_masks"]
             if vision_masked:
                 image_masks = torch.zeros_like(image_masks)
-            states = batch["states"].to(dtype=torch.bfloat16)
-            actions_gt = batch["actions"].to(dtype=torch.bfloat16)
+            states = batch["states"].to(dtype=torch.float32)
+            actions_gt = batch["actions"].to(dtype=torch.float32)
             action_mask = batch["action_mask"]
             state_mask = batch["state_mask"]
             embodiment_ids = batch["embodiment_ids"]
             fused_tokens_list = []
             
-            for prompt, images, image_mask in zip(prompts, images_batch, image_masks):
-                fused = model.get_vl_embeddings(images=images, image_mask=image_mask, prompt=prompt, return_cls_only=False)
-                fused_tokens_list.append(fused.to(dtype=torch.bfloat16))
-            
-            fused_tokens = torch.cat(fused_tokens_list, dim=0)
-
-            with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+            with accelerator.autocast():
+                for prompt, images, image_mask in zip(prompts, images_batch, image_masks):
+                    fused = model.get_vl_embeddings(images=images, image_mask=image_mask, prompt=prompt, return_cls_only=False)
+                    fused_tokens_list.append(fused)
+                
+                fused_tokens = torch.cat(fused_tokens_list, dim=0)
 
                 pred_velocity, noise = model(fused_tokens, state=states, actions_gt=actions_gt, action_mask=action_mask)
                 
@@ -506,7 +500,8 @@ def train(config):
 
             action_mask = action_mask.view(action_mask.shape[0], -1).to(dtype=pred_velocity.dtype)
             pred_velocity_mask = pred_velocity * action_mask
-            loss = loss_fn(pred_velocity_mask, target_velocity)
+            target_velocity_mask = target_velocity * action_mask
+            loss = loss_fn(pred_velocity_mask.float(), target_velocity_mask.float())
             scale_factor = action_mask.numel() / (action_mask.sum() + 1e-8)
             loss = loss * scale_factor
             
@@ -636,7 +631,7 @@ if __name__ == "__main__":
     parser.add_argument("--dropout", type=float, default=0.0)
 
     args = parser.parse_args()
-    config = vars(args)
+    config = EvoConfig.from_dict(vars(args))
 
     try:
         train(config)

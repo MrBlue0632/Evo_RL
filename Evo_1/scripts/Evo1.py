@@ -1,34 +1,31 @@
 import sys
 import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from types import SimpleNamespace
 from typing import List, Union, Tuple
 from PIL import Image
 import torch
 import torch.nn as nn
 from model.internvl3.internvl3_embedder import InternVL3Embedder
 from model.action_head.flow_matching import FlowmatchingActionHead
+from config import EvoConfig
 import logging
+
 class EVO1(nn.Module):
-    def __init__(self, config: dict):
+    def __init__(self, config: EvoConfig):
         super().__init__() 
         self.config = config
-        self._device = config.get("device", "cuda")
-        self.return_cls_only = config.get("return_cls_only", False)
-        vlm_name = config.get("vlm_name", "OpenGVLab/InternVL3-1B")
+        self._device = config.device
+        self.return_cls_only = config.return_cls_only
+        vlm_name = config.vlm_name
         self.embedder = InternVL3Embedder(model_name=vlm_name, device=self._device)
 
-        action_head_type = config.get("action_head", "flowmatching").lower()
+        action_head_type = config.action_head.lower()
         
         if action_head_type == "flowmatching":
            
-            horizon = config.get("action_horizon", config.get("horizon", 16))
-            per_action_dim = config.get("per_action_dim", 7)
-            action_dim = horizon * per_action_dim
-            
-            config["horizon"] = horizon
-            config["per_action_dim"] = per_action_dim
-            config["action_dim"] = action_dim
+            horizon = config.action_horizon if config.action_horizon is not None else config.horizon
+            per_action_dim = config.per_action_dim
+            action_dim = config.action_dim
             
             if action_dim != horizon * per_action_dim:
                 raise ValueError(f"action_dim ({action_dim}) ≠ horizon ({horizon}) × per_action_dim ({per_action_dim})")
@@ -36,20 +33,7 @@ class EVO1(nn.Module):
             self.horizon = horizon
             self.per_action_dim = per_action_dim
             
-            self.action_head = FlowmatchingActionHead(config=SimpleNamespace(
-                embed_dim=config.get("embed_dim", 896),    
-                hidden_dim=config.get("hidden_dim", 1024),
-                action_dim=action_dim,
-                horizon=horizon,
-                per_action_dim=per_action_dim,
-                state_dim=config.get("state_dim", 7),
-                state_hidden_dim=config.get("state_hidden_dim", 1024),
-                num_heads=config.get("num_heads", 8),
-                num_layers=config.get("num_layers", 8),
-                dropout=config.get("dropout", 0.0),
-                num_inference_timesteps=config.get("num_inference_timesteps", 50),
-                num_categories=config.get("num_categories", 1)
-            )).to(self._device)
+            self.action_head = FlowmatchingActionHead(config=config).to(self._device)
         else:
             raise NotImplementedError(f"Unknown action_head: {action_head_type}")
 
@@ -145,9 +129,9 @@ class EVO1(nn.Module):
 
     def set_finetune_flags(self):
         config = self.config  
-        legacy_finetune_vlm = config.get("finetune_vlm", False)
-        finetune_language_model = config.get("finetune_language_model", False)
-        finetune_vision_model = config.get("finetune_vision_model", False)
+        legacy_finetune_vlm = config.finetune_vlm
+        finetune_language_model = config.finetune_language_model
+        finetune_vision_model = config.finetune_vision_model
 
         has_explicit_branch_flags = finetune_language_model or finetune_vision_model
 
@@ -163,7 +147,7 @@ class EVO1(nn.Module):
             else:
                 print("Finetuning VLM (InternVL3)...")
 
-        if not config.get("finetune_action_head", False):
+        if not config.finetune_action_head:
             self._freeze_module(self.action_head, "Action Head")
         else:
             print("Finetuning Action Head...")
