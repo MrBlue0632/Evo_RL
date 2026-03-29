@@ -105,14 +105,14 @@ class MultiEmbodimentActionEncoder(nn.Module):
       
         if category_id.dim() == 0:
            
-            cat_ids = category_id.repeat(H * B)
+            cat_ids = category_id.expand(H * B)
         else:
-            cat_ids = category_id.unsqueeze(1).repeat(1, H).reshape(B * H)
+            cat_ids = category_id.unsqueeze(1).expand(B, H).reshape(B * H)
         out = self.activation(self.W1(x, cat_ids))            
     
         pos_enc = self.pos_encoding(H).to(device=out.device, dtype=out.dtype)    
-        pos_enc = pos_enc.repeat(B, 1, 1).reshape(B * H, -1) 
-        out = out + pos_enc
+        out = out.view(B, H, -1) + pos_enc
+        out = out.view(B * H, -1)
         out = self.activation(self.W2(out, cat_ids))         
         out = self.W3(out, cat_ids)                        
         out = out.view(B, H, self.embed_dim)
@@ -337,21 +337,22 @@ class FlowmatchingActionHead(nn.Module):
             action_seq = action.view(B, 1, per_action_dim)
 
         if action_mask is not None:
-            action_mask = action_mask.view(B, 1, per_action_dim).repeat(1, self.horizon, 1)
-            action_mask = action_mask.to(dtype=action_seq.dtype, device=action_seq.device)
-            assert action_mask.shape == action_seq.shape, f"action_mask shape {action_mask.shape} != noise shape {action_seq.shape}"
+            action_mask = action_mask.view(B, 1, per_action_dim).to(dtype=action_seq.dtype, device=action_seq.device)
             action_seq = action_seq * action_mask
         else:
             raise ValueError("action_mask must be provided for inference with flow matching.")
         
         N = int(getattr(self.config, "num_inference_timesteps", 32))
         dt = 1.0 / N
-        for i in range(N):
-            t = i / N 
+        
+        t_vals = torch.arange(N, device=device, dtype=torch.float32) / N
+        time_indices = (t_vals * 1000).long()
+        all_time_embs = self.time_pos_enc(1000)[0, time_indices, :].to(device=device, dtype=context_tokens.dtype)
 
-            time_index = int(t * 1000)
-            time_emb = self.time_pos_enc(1000)[:, time_index, :].to(device).squeeze(0)  
-            time_emb = time_emb.unsqueeze(0).repeat(B, 1)  
+        kv_caches = [block.compute_kv_cache(context_tokens) for block in self.transformer_blocks]
+
+        for i in range(N):
+            time_emb = all_time_embs[i].unsqueeze(0).expand(B, -1)
 
 
             if self.horizon > 1 and self.action_encoder is not None:
@@ -362,8 +363,8 @@ class FlowmatchingActionHead(nn.Module):
                 action_tokens = self.single_action_proj(action_seq)
 
             x = action_tokens
-            for block in self.transformer_blocks:
-                x = block(x, context_tokens, time_emb)
+            for idx, block in enumerate(self.transformer_blocks):
+                x = block(x, time_emb=time_emb, kv_cache=kv_caches[idx])
             x = self.norm_out(x)
 
             if self.horizon > 1:

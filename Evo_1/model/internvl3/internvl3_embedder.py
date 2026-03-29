@@ -109,19 +109,32 @@ class InternVL3Embedder(nn.Module):
 
         pixel_values_list = []
         batch_num_tiles_list = []
+        
+        mean = torch.tensor(IMAGENET_MEAN, device=self.device, dtype=torch.float32).view(1, 3, 1, 1)
+        std = torch.tensor(IMAGENET_STD, device=self.device, dtype=torch.float32).view(1, 3, 1, 1)
+
         for image_tensors in image_tensors_batch:
             num_tiles_list = []
-            for i, image in enumerate(image_tensors):
+            for image in image_tensors:
                 if isinstance(image, torch.Tensor):
-                    image = to_pil_image(image)
-                tiles = dynamic_preprocess(image, image_size=self.image_size)
-                tile_tensors = torch.stack([self.transform(t) for t in tiles])  # (T_i, 3, 448, 448)
+                    if image.ndim == 3 and image.shape[1] == self.image_size and image.shape[2] == self.image_size:
+                        image_t = image.to(self.device, dtype=torch.float32)
+                        tile_tensors = (image_t.unsqueeze(0) - mean) / std
+                    else:
+                        img_pil = to_pil_image(image)
+                        tiles = dynamic_preprocess(img_pil, image_size=self.image_size)
+                        tile_tensors = torch.stack([self.transform(t) for t in tiles]).to(self.device)
+                else:
+                    tiles = dynamic_preprocess(image, image_size=self.image_size)
+                    tile_tensors = torch.stack([self.transform(t) for t in tiles]).to(self.device)
+                
+                tile_tensors = tile_tensors.to(dtype=torch.bfloat16)
                 pixel_values_list.append(tile_tensors)
                 num_tiles_list.append(tile_tensors.shape[0])
             batch_num_tiles_list.append(num_tiles_list)
 
         if len(pixel_values_list) > 0:
-            pixel_values = torch.cat(pixel_values_list, dim=0).to(dtype=torch.bfloat16, device=self.device)
+            pixel_values = torch.cat(pixel_values_list, dim=0)
         else:
             pixel_values = torch.empty(0, 3, self.image_size, self.image_size, dtype=torch.bfloat16, device=self.device)
 
@@ -140,16 +153,14 @@ class InternVL3Embedder(nn.Module):
 
         prompts = []
         for num_tiles_list, text_prompt in zip(batch_num_tiles_list, text_prompts):
-            prompt = ''
-            for i in range(len(num_tiles_list)):
-                prompt += f"Image-{i+1}: <image>\n"
-            prompt += text_prompt.strip()
-
-            for tile_count in num_tiles_list:
+            prompt_segments = []
+            for i, tile_count in enumerate(num_tiles_list):
                 token_count = self.model.num_image_token * tile_count
                 image_tokens = IMG_START_TOKEN + IMG_CONTEXT_TOKEN * token_count + IMG_END_TOKEN
-                prompt = prompt.replace("<image>", image_tokens, 1)
-            prompts.append(prompt)
+                prompt_segments.append(f"Image-{i+1}: {image_tokens}\n")
+            
+            final_prompt = "".join(prompt_segments) + text_prompt.strip()
+            prompts.append(final_prompt)
 
         return prompts
     
@@ -161,8 +172,8 @@ class InternVL3Embedder(nn.Module):
         batch_num_tiles_list: List[List[int]]
     ) -> tuple[torch.Tensor, torch.Tensor]:
    
-        untruncated_ids = self.tokenizer(prompts, return_tensors="pt", padding=False, truncation=False).input_ids
-        true_sequence_length = untruncated_ids.shape[1] if untruncated_ids.dim() > 1 else len(untruncated_ids)
+        untruncated_ids = self.tokenizer(prompts, padding=False, truncation=False)["input_ids"]
+        true_sequence_length = max(len(ids) for ids in untruncated_ids) if len(untruncated_ids) > 0 else 0
 
         if true_sequence_length > self.max_text_length:
             print("\n" + "="*80)
@@ -179,30 +190,37 @@ class InternVL3Embedder(nn.Module):
         input_embeds = self.model.language_model.get_input_embeddings()(input_ids).clone()
 
         B, N, C = input_embeds.shape
-        try:
-            input_embeds[img_token_mask] = input_embeds[img_token_mask] * 0.0 + vit_embeds.reshape(-1, C)
-        except Exception as e:
-            vit_embeds = vit_embeds.reshape(-1, C)
-            print(f'warning: {e}, input_embeds[img_token_mask].shape={input_embeds[img_token_mask].shape}, '
-                  f'vit_embeds.shape={vit_embeds.shape}')
-            n_token = img_token_mask.sum()
-            input_embeds[img_token_mask] = input_embeds[img_token_mask] * 0.0 + vit_embeds[:n_token]
-
+        vit_embeds = vit_embeds.reshape(-1, C)
+        
         tokens_per_tile = self.model.num_image_token 
+        vit_idx = 0
  
+        actual_vis_tokens_list = img_token_mask.sum(dim=1).tolist()
+            
         for b in range(B):
+            expected_vis_tokens = sum(batch_num_tiles_list[b]) * tokens_per_tile
+            mask_b = img_token_mask[b]
+            actual_vis_tokens = actual_vis_tokens_list[b]
+            
+            item_vit_embeds = vit_embeds[vit_idx : vit_idx + expected_vis_tokens]
+            vit_idx += expected_vis_tokens
+            
+            if actual_vis_tokens > 0:
+                input_embeds[b, mask_b] = item_vit_embeds[:actual_vis_tokens]
+            
             current_token_idx = 0
-            img_token_locations = torch.where(img_token_mask[b])[0]
+            img_token_locations = torch.where(mask_b)[0]
             
             for i in range(len(batch_num_tiles_list[b])):
                 num_tiles_for_this_image = batch_num_tiles_list[b][i]
                 num_tokens_for_this_image = num_tiles_for_this_image * tokens_per_tile
            
                 if not image_masks[b][i]:
-                    if current_token_idx < len(img_token_locations):
-                        start_idx = img_token_locations[current_token_idx]
-                        end_idx = start_idx + num_tokens_for_this_image
-                        attention_mask[b, start_idx:end_idx] = 0
+                    start_offset = current_token_idx
+                    end_offset = min(current_token_idx + num_tokens_for_this_image, len(img_token_locations))
+                    if start_offset < end_offset:
+                        idxs = img_token_locations[start_offset:end_offset]
+                        attention_mask[b, idxs] = 0
         
                 current_token_idx += num_tokens_for_this_image
      
