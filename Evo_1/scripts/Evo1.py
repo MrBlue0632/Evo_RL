@@ -116,7 +116,12 @@ class EVO1(nn.Module):
 
         state_tensor = self.prepare_state(state_input)  
         
-        return self.predict_action(fused_tokens, state_tensor, action_mask=action_mask)
+        action = self.predict_action(fused_tokens, state_tensor, action_mask=action_mask)
+
+        if isinstance(action, torch.Tensor) and action.dtype == torch.bfloat16:
+            action = action.to(torch.float32)
+        
+        return action
     
 
     def forward(self, fused_tokens, state=None, actions_gt=None, action_mask=None, embodiment_ids=None):

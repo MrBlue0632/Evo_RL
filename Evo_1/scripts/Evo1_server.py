@@ -189,15 +189,15 @@ class Normalizer:
 
 
 def load_model_and_normalizer(ckpt_dir):
-    config = json.load(open(os.path.join(ckpt_dir, "config.json")))
+    config_dict = json.load(open(os.path.join(ckpt_dir, "config.json")))
     stats = json.load(open(os.path.join(ckpt_dir, "norm_stats.json")))
 
-    config["finetune_vlm"] = False
-    config["finetune_action_head"] = False
-    config["num_inference_timesteps"] = 32
+    config_dict["finetune_vlm"] = False
+    config_dict["finetune_action_head"] = False
+    config_dict["num_inference_timesteps"] = 32
 
     from config import EvoConfig
-    config = EvoConfig.from_dict(config)
+    config = EvoConfig.from_dict(config_dict)
     model = EVO1(config).eval()
     ckpt_path = os.path.join(ckpt_dir, "mp_rank_00_model_states.pt")
 
@@ -205,9 +205,10 @@ def load_model_and_normalizer(ckpt_dir):
     model.load_state_dict(checkpoint["module"], strict=True)
     model = model.to("cuda")
 
-    normalization_type = config.get("normalization_type", NormalizationType.BOUNDS.value)
+    normalization_type = config_dict.get("normalization_type", "bounds")
     normalizer = Normalizer(stats, normalization_type=normalization_type)
     return model, normalizer
+
 
 
 

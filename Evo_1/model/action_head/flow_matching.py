@@ -349,8 +349,6 @@ class FlowmatchingActionHead(nn.Module):
         time_indices = (t_vals * 1000).long()
         all_time_embs = self.time_pos_enc(1000)[0, time_indices, :].to(device=device, dtype=context_tokens.dtype)
 
-        kv_caches = [block.compute_kv_cache(context_tokens) for block in self.transformer_blocks]
-
         for i in range(N):
             time_emb = all_time_embs[i].unsqueeze(0).expand(B, -1)
 
@@ -363,8 +361,8 @@ class FlowmatchingActionHead(nn.Module):
                 action_tokens = self.single_action_proj(action_seq)
 
             x = action_tokens
-            for idx, block in enumerate(self.transformer_blocks):
-                x = block(x, time_emb=time_emb, kv_cache=kv_caches[idx])
+            for block in self.transformer_blocks:
+                x = block(x, context_tokens, time_emb)
             x = self.norm_out(x)
 
             if self.horizon > 1:
