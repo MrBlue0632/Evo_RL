@@ -196,6 +196,8 @@ def load_model_and_normalizer(ckpt_dir):
     config["finetune_action_head"] = False
     config["num_inference_timesteps"] = 32
 
+    from config import EvoConfig
+    config = EvoConfig.from_dict(config)
     model = EVO1(config).eval()
     ckpt_path = os.path.join(ckpt_dir, "mp_rank_00_model_states.pt")
 
