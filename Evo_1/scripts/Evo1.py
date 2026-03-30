@@ -39,9 +39,9 @@ class EVO1(nn.Module):
 
     def get_vl_embeddings(
         self,
-        images: List[Image.Image],
+        images: List[List[Union[Image.Image, torch.Tensor]]],
         image_mask: torch.Tensor,  
-        prompt: str = "",
+        prompt: List[str] = None,
         return_cls_only: Union[bool, None] = None
     ) -> torch.Tensor:
 
@@ -49,11 +49,15 @@ class EVO1(nn.Module):
             return_cls_only = self.return_cls_only
 
         if images is None or len(images) == 0:
-            raise ValueError("Must provide at least one image (PIL.Image). Got `images=None` or empty list.")
+            raise ValueError("Must provide at least one batch of images. Got `images=None` or empty list.")
+        
+        if prompt is None:
+            prompt = [""] * len(images)
+            
         return self.embedder.get_fused_image_text_embedding_from_tensor_images(
-            image_tensors=images,
-            image_mask=image_mask,
-            text_prompt=prompt,
+            image_tensors_batch=images,
+            image_masks=image_mask,
+            text_prompts=prompt,
             return_cls_only=return_cls_only,
         )
 
@@ -98,17 +102,26 @@ class EVO1(nn.Module):
         action_mask: Union[torch.Tensor, None] = None
     ) -> torch.Tensor:
 
+        # Wrap inputs into a batch of size 1 for the embedder
+        if image_mask.dim() == 1:
+            image_mask = image_mask.unsqueeze(0)
+            
         fused_tokens = self.get_vl_embeddings(
-                        images=images,
+                        images=[images],
                         image_mask=image_mask,
-                        prompt=prompt,
+                        prompt=[prompt],
                         return_cls_only=return_cls_only
                         
                     )
 
         state_tensor = self.prepare_state(state_input)  
         
-        return self.predict_action(fused_tokens, state_tensor, action_mask=action_mask)
+        action = self.predict_action(fused_tokens, state_tensor, action_mask=action_mask)
+
+        if isinstance(action, torch.Tensor) and action.dtype == torch.bfloat16:
+            action = action.to(torch.float32)
+        
+        return action
     
 
     def forward(self, fused_tokens, state=None, actions_gt=None, action_mask=None, embodiment_ids=None):

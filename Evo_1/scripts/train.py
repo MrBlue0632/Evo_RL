@@ -476,14 +476,14 @@ def train(config: EvoConfig):
             action_mask = batch["action_mask"]
             state_mask = batch["state_mask"]
             embodiment_ids = batch["embodiment_ids"]
-            fused_tokens_list = []
             
             with accelerator.autocast():
-                for prompt, images, image_mask in zip(prompts, images_batch, image_masks):
-                    fused = model.get_vl_embeddings(images=images, image_mask=image_mask, prompt=prompt, return_cls_only=False)
-                    fused_tokens_list.append(fused)
-                
-                fused_tokens = torch.cat(fused_tokens_list, dim=0)
+                fused_tokens = model.get_vl_embeddings(
+                    images=images_batch, 
+                    image_mask=image_masks, 
+                    prompt=prompts, 
+                    return_cls_only=False
+                )
 
                 pred_velocity, noise = model(fused_tokens, state=states, actions_gt=actions_gt, action_mask=action_mask)
                 
