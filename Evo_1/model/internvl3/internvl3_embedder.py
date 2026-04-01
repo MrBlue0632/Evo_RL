@@ -12,6 +12,7 @@ from torchvision.transforms.functional import to_pil_image
 from typing import Union, List
 from torch import nn
 import logging
+import functools
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -25,10 +26,17 @@ def build_transform(input_size):
     ])
 
 # === Aspect Ratio Handling ===
-def find_closest_aspect_ratio(aspect_ratio, target_ratios, width, height, image_size):
+@functools.lru_cache(maxsize=10000)
+def get_target_aspect_ratio(orig_width, orig_height, image_size, min_num, max_num):
+    aspect_ratio = orig_width / orig_height
+    target_ratios = set(
+        (i, j) for n in range(min_num, max_num + 1) for i in range(1, n + 1) for j in range(1, n + 1) if
+        i * j <= max_num and i * j >= min_num)
+    target_ratios = sorted(target_ratios, key=lambda x: x[0] * x[1])
+    
     best_ratio_diff = float('inf')
     best_ratio = (1, 1)
-    area = width * height
+    area = orig_width * orig_height
     for ratio in target_ratios:
         target_ar = ratio[0] / ratio[1]
         diff = abs(aspect_ratio - target_ar)
@@ -41,13 +49,8 @@ def find_closest_aspect_ratio(aspect_ratio, target_ratios, width, height, image_
 
 def dynamic_preprocess(image, min_num=1, max_num=1, image_size=448, use_thumbnail=False):
     orig_width, orig_height = image.size
-    aspect_ratio = orig_width / orig_height
-    target_ratios = set(
-        (i, j) for n in range(min_num, max_num + 1) for i in range(1, n + 1) for j in range(1, n + 1) if
-        i * j <= max_num and i * j >= min_num)
-    target_ratios = sorted(target_ratios, key=lambda x: x[0] * x[1])
-    target_aspect_ratio = find_closest_aspect_ratio(
-        aspect_ratio, target_ratios, orig_width, orig_height, image_size)
+    target_aspect_ratio = get_target_aspect_ratio(
+        orig_width, orig_height, image_size, min_num, max_num)
     target_width = image_size * target_aspect_ratio[0]
     target_height = image_size * target_aspect_ratio[1]
     blocks = target_aspect_ratio[0] * target_aspect_ratio[1]
@@ -102,6 +105,49 @@ class InternVL3Embedder(nn.Module):
             self.model.vision_model.encoder.gradient_checkpointing = False
         
 
+    def _dynamic_preprocess_tensor(self, image_t, min_num=1, max_num=1, use_thumbnail=False):
+        # image_t shape expected: [C, H, W]
+        C, orig_height, orig_width = image_t.shape
+        
+        # get ratio by cache
+        target_aspect_ratio = get_target_aspect_ratio(
+            orig_width, orig_height, self.image_size, min_num, max_num)
+            
+        ratio_w, ratio_h = target_aspect_ratio[0], target_aspect_ratio[1]
+        target_width = self.image_size * ratio_w
+        target_height = self.image_size * ratio_h
+        blocks = ratio_w * ratio_h
+        
+        # Resize on GPU
+        # image_t expected shape for interpolate is [C, H, W] mapping to size
+        resized_img = TF.resize(
+            image_t, 
+            size=[target_height, target_width], 
+            interpolation=InterpolationMode.BICUBIC, 
+            antialias=True
+        )
+        
+        # Eliminate the for-loop using view and permute for zero-copy strided tensor tiling
+        # resized_img shape: [C, ratio_h * image_size, ratio_w * image_size]
+        # 1. view to -> [C, ratio_h, image_size, ratio_w, image_size]
+        reshaped = resized_img.view(C, ratio_h, self.image_size, ratio_w, self.image_size)
+        # 2. permute to -> [ratio_h, ratio_w, C, image_size, image_size]
+        permuted = reshaped.permute(1, 3, 0, 2, 4)
+        # 3. reshape to -> [blocks, C, image_size, image_size]
+        stacked_tiles = permuted.reshape(blocks, C, self.image_size, self.image_size)
+            
+        if use_thumbnail and blocks != 1:
+            thumbnail_img = TF.resize(
+                image_t, 
+                size=[self.image_size, self.image_size], 
+                interpolation=InterpolationMode.BICUBIC, 
+                antialias=True
+            )
+            # Concat the thumbnail directly along the batch dimension
+            stacked_tiles = torch.cat([stacked_tiles, thumbnail_img.unsqueeze(0)], dim=0)
+            
+        return stacked_tiles
+
     def _preprocess_images(
         self,
         image_tensors_batch: List[List[Union[Image.Image, torch.Tensor]]]
@@ -117,16 +163,16 @@ class InternVL3Embedder(nn.Module):
             num_tiles_list = []
             for image in image_tensors:
                 if isinstance(image, torch.Tensor):
-                    if image.ndim == 3 and image.shape[1] == self.image_size and image.shape[2] == self.image_size:
-                        image_t = image.to(self.device, dtype=torch.float32)
+                    image_t = image.to(self.device, dtype=torch.float32)
+                    if image_t.ndim == 3 and image_t.shape[1] == self.image_size and image_t.shape[2] == self.image_size:
                         tile_tensors = (image_t.unsqueeze(0) - mean) / std
                     else:
-                        img_pil = to_pil_image(image)
-                        tiles = dynamic_preprocess(img_pil, image_size=self.image_size)
-                        tile_tensors = torch.stack([self.transform(t) for t in tiles]).to(self.device)
+                        tiles = self._dynamic_preprocess_tensor(image_t)
+                        tile_tensors = (tiles - mean) / std
                 else:
-                    tiles = dynamic_preprocess(image, image_size=self.image_size)
-                    tile_tensors = torch.stack([self.transform(t) for t in tiles]).to(self.device)
+                    image_t = TF.to_tensor(image).to(self.device, dtype=torch.float32)
+                    tiles = self._dynamic_preprocess_tensor(image_t)
+                    tile_tensors = (tiles - mean) / std
                 
                 tile_tensors = tile_tensors.to(dtype=torch.bfloat16)
                 pixel_values_list.append(tile_tensors)

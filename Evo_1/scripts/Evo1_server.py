@@ -205,7 +205,7 @@ def load_model_and_normalizer(ckpt_dir):
     model.load_state_dict(checkpoint["module"], strict=True)
     model = model.to("cuda")
 
-    normalization_type = config_dict.get("normalization_type", "bounds")
+    normalization_type = config_dict.get("normalization_type", NormalizationType.BOUNDS.value)
     normalizer = Normalizer(stats, normalization_type=normalization_type)
     return model, normalizer
 
