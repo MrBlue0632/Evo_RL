@@ -1,20 +1,26 @@
 # model/internvl3/internvl3_embedder.py
 import torch
 from PIL import Image
-import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torchvision.transforms as T
-import torchvision.transforms.functional as TF
 from torchvision.transforms.functional import InterpolationMode
 from transformers import AutoModel, AutoTokenizer
-from transformers import GenerationConfig
 from torchvision.transforms.functional import to_pil_image
-from typing import Union, List
-from torch import nn
+from typing import List, Sequence, Union
 import logging
-import functools
+
+logger = logging.getLogger(__name__)
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
+
+
+def flash_attn_is_available() -> bool:
+    try:
+        import flash_attn  # noqa: F401
+    except ModuleNotFoundError:
+        return False
+    return True
 
 # === Image Transformations ===
 def build_transform(input_size):
@@ -26,17 +32,10 @@ def build_transform(input_size):
     ])
 
 # === Aspect Ratio Handling ===
-@functools.lru_cache(maxsize=10000)
-def get_target_aspect_ratio(orig_width, orig_height, image_size, min_num, max_num):
-    aspect_ratio = orig_width / orig_height
-    target_ratios = set(
-        (i, j) for n in range(min_num, max_num + 1) for i in range(1, n + 1) for j in range(1, n + 1) if
-        i * j <= max_num and i * j >= min_num)
-    target_ratios = sorted(target_ratios, key=lambda x: x[0] * x[1])
-    
+def find_closest_aspect_ratio(aspect_ratio, target_ratios, width, height, image_size):
     best_ratio_diff = float('inf')
     best_ratio = (1, 1)
-    area = orig_width * orig_height
+    area = width * height
     for ratio in target_ratios:
         target_ar = ratio[0] / ratio[1]
         diff = abs(aspect_ratio - target_ar)
@@ -49,8 +48,13 @@ def get_target_aspect_ratio(orig_width, orig_height, image_size, min_num, max_nu
 
 def dynamic_preprocess(image, min_num=1, max_num=1, image_size=448, use_thumbnail=False):
     orig_width, orig_height = image.size
-    target_aspect_ratio = get_target_aspect_ratio(
-        orig_width, orig_height, image_size, min_num, max_num)
+    aspect_ratio = orig_width / orig_height
+    target_ratios = set(
+        (i, j) for n in range(min_num, max_num + 1) for i in range(1, n + 1) for j in range(1, n + 1) if
+        i * j <= max_num and i * j >= min_num)
+    target_ratios = sorted(target_ratios, key=lambda x: x[0] * x[1])
+    target_aspect_ratio = find_closest_aspect_ratio(
+        aspect_ratio, target_ratios, orig_width, orig_height, image_size)
     target_width = image_size * target_aspect_ratio[0]
     target_height = image_size * target_aspect_ratio[1]
     blocks = target_aspect_ratio[0] * target_aspect_ratio[1]
@@ -72,18 +76,35 @@ def dynamic_preprocess(image, min_num=1, max_num=1, image_size=448, use_thumbnai
     return processed_images
 
 class InternVL3Embedder(nn.Module):
-    def __init__(self, model_name="OpenGVLab/InternVL3-1B", image_size=448, device="cuda"):
+    def __init__(
+        self,
+        model_name="OpenGVLab/InternVL3-1B",
+        image_size=448,
+        device="cuda",
+        enable_gradient_checkpointing: bool = False,
+        enable_tensor_fastpath: bool = True,
+        gradient_checkpointing_use_reentrant: bool = False,
+    ):
         super().__init__()
         self.device = device
         self.image_size = image_size
         self.max_text_length = 1024  # InternVL3 supports up to 1024 tokens
+        self.enable_gradient_checkpointing = bool(enable_gradient_checkpointing)
+        self.enable_tensor_fastpath = bool(enable_tensor_fastpath)
+        self.gradient_checkpointing_use_reentrant = bool(gradient_checkpointing_use_reentrant)
         self.transform = build_transform(image_size)
+        self._mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32).view(3, 1, 1)
+        self._std = torch.tensor(IMAGENET_STD, dtype=torch.float32).view(3, 1, 1)
         self.tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True, use_fast=False)
+        self.img_context_token_id = self.tokenizer.convert_tokens_to_ids("<IMG_CONTEXT>")
+        use_flash_attn = flash_attn_is_available()
+        if not use_flash_attn:
+            logger.warning("flash_attn is not installed. Falling back to standard attention.")
         self.model = AutoModel.from_pretrained(
             model_name,
             torch_dtype=torch.bfloat16,
             trust_remote_code=True,
-            use_flash_attn=True,
+            use_flash_attn=use_flash_attn,
             low_cpu_mem_usage=True,
             _fast_init=False,
         ).to(self.device) 
@@ -100,203 +121,300 @@ class InternVL3Embedder(nn.Module):
         else:
             self.model.language_model.layers = torch.nn.ModuleList(layers)
         self.model.language_model.lm_head = torch.nn.Identity()
+        self._configure_memory_features()
+
+    def _configure_memory_features(self) -> None:
+        checkpoint_kwargs = {"use_reentrant": self.gradient_checkpointing_use_reentrant}
+
+        def _enable_ckpt(module) -> bool:
+            if module is None or not hasattr(module, "gradient_checkpointing_enable"):
+                return False
+            try:
+                module.gradient_checkpointing_enable(gradient_checkpointing_kwargs=checkpoint_kwargs)
+            except TypeError:
+                module.gradient_checkpointing_enable()
+            return True
+
+        if not self.enable_gradient_checkpointing:
+            if hasattr(self.model, "vision_model") and hasattr(self.model.vision_model, "encoder"):
+                self.model.vision_model.encoder.gradient_checkpointing = False
+            return
+
+        enabled_any = False
+
+        enabled_any = _enable_ckpt(self.model) or enabled_any
 
         if hasattr(self.model, "vision_model") and hasattr(self.model.vision_model, "encoder"):
-            self.model.vision_model.encoder.gradient_checkpointing = False
-        
+            self.model.vision_model.encoder.gradient_checkpointing = True
+            enabled_any = True
 
-    def _dynamic_preprocess_tensor(self, image_t, min_num=1, max_num=1, use_thumbnail=False):
-        # image_t shape expected: [C, H, W]
-        C, orig_height, orig_width = image_t.shape
-        
-        # get ratio by cache
-        target_aspect_ratio = get_target_aspect_ratio(
-            orig_width, orig_height, self.image_size, min_num, max_num)
-            
-        ratio_w, ratio_h = target_aspect_ratio[0], target_aspect_ratio[1]
-        target_width = self.image_size * ratio_w
-        target_height = self.image_size * ratio_h
-        blocks = ratio_w * ratio_h
-        
-        # Resize on GPU
-        # image_t expected shape for interpolate is [C, H, W] mapping to size
-        resized_img = TF.resize(
-            image_t, 
-            size=[target_height, target_width], 
-            interpolation=InterpolationMode.BICUBIC, 
-            antialias=True
-        )
-        
-        # Eliminate the for-loop using view and permute for zero-copy strided tensor tiling
-        # resized_img shape: [C, ratio_h * image_size, ratio_w * image_size]
-        # 1. view to -> [C, ratio_h, image_size, ratio_w, image_size]
-        reshaped = resized_img.view(C, ratio_h, self.image_size, ratio_w, self.image_size)
-        # 2. permute to -> [ratio_h, ratio_w, C, image_size, image_size]
-        permuted = reshaped.permute(1, 3, 0, 2, 4)
-        # 3. reshape to -> [blocks, C, image_size, image_size]
-        stacked_tiles = permuted.reshape(blocks, C, self.image_size, self.image_size)
-            
-        if use_thumbnail and blocks != 1:
-            thumbnail_img = TF.resize(
-                image_t, 
-                size=[self.image_size, self.image_size], 
-                interpolation=InterpolationMode.BICUBIC, 
-                antialias=True
-            )
-            # Concat the thumbnail directly along the batch dimension
-            stacked_tiles = torch.cat([stacked_tiles, thumbnail_img.unsqueeze(0)], dim=0)
-            
-        return stacked_tiles
+        if hasattr(self.model, "language_model"):
+            language_model = self.model.language_model
+            enabled_any = _enable_ckpt(language_model) or enabled_any
+            if hasattr(language_model, "model"):
+                enabled_any = _enable_ckpt(language_model.model) or enabled_any
+            if hasattr(language_model, "config"):
+                language_model.config.use_cache = False
+
+        if hasattr(self.model, "config"):
+            self.model.config.use_cache = False
+
+        if hasattr(self.model, "enable_input_require_grads"):
+            self.model.enable_input_require_grads()
+
+        if enabled_any:
+            logger.info("Gradient checkpointing enabled for InternVL3 embedder.")
+        else:
+            logger.warning("Requested gradient checkpointing, but model does not expose checkpointing controls.")
+
+    def _tensor_to_normalized_tile(self, image_tensor: torch.Tensor) -> torch.Tensor:
+        if image_tensor.dim() != 3 or image_tensor.shape[0] != 3:
+            raise ValueError(f"Expected image tensor shape (3,H,W), got {tuple(image_tensor.shape)}")
+
+        tensor = image_tensor.detach().to(dtype=torch.float32, device="cpu")
+        if tensor.shape[-2:] != (self.image_size, self.image_size):
+            tensor = F.interpolate(
+                tensor.unsqueeze(0),
+                size=(self.image_size, self.image_size),
+                mode="bicubic",
+                align_corners=False,
+            ).squeeze(0)
+
+        tensor_min = float(tensor.min().item())
+        tensor_max = float(tensor.max().item())
+        if tensor_max > 1.5 or tensor_min < -0.5:
+            tensor = tensor / 255.0
+
+        mean = self._mean.to(dtype=tensor.dtype)
+        std = self._std.to(dtype=tensor.dtype)
+        return (tensor - mean) / std
 
     def _preprocess_images(
         self,
-        image_tensors_batch: List[List[Union[Image.Image, torch.Tensor]]]
-    ) -> tuple[torch.Tensor, List[List[int]]]:
+        image_tensors: Sequence[Union[Image.Image, torch.Tensor]],
+        move_to_device: bool = True,
+    ) -> (torch.Tensor, List[int]):
 
         pixel_values_list = []
-        batch_num_tiles_list = []
-        
-        mean = torch.tensor(IMAGENET_MEAN, device=self.device, dtype=torch.float32).view(1, 3, 1, 1)
-        std = torch.tensor(IMAGENET_STD, device=self.device, dtype=torch.float32).view(1, 3, 1, 1)
-
-        for image_tensors in image_tensors_batch:
-            num_tiles_list = []
-            for image in image_tensors:
+        for image in image_tensors:
+            if isinstance(image, torch.Tensor) and self.enable_tensor_fastpath:
+                tile_tensors = self._tensor_to_normalized_tile(image).unsqueeze(0)
+            else:
                 if isinstance(image, torch.Tensor):
-                    image_t = image.to(self.device, dtype=torch.float32)
-                    if image_t.ndim == 3 and image_t.shape[1] == self.image_size and image_t.shape[2] == self.image_size:
-                        tile_tensors = (image_t.unsqueeze(0) - mean) / std
-                    else:
-                        tiles = self._dynamic_preprocess_tensor(image_t)
-                        tile_tensors = (tiles - mean) / std
-                else:
-                    image_t = TF.to_tensor(image).to(self.device, dtype=torch.float32)
-                    tiles = self._dynamic_preprocess_tensor(image_t)
-                    tile_tensors = (tiles - mean) / std
-                
-                tile_tensors = tile_tensors.to(dtype=torch.bfloat16)
-                pixel_values_list.append(tile_tensors)
-                num_tiles_list.append(tile_tensors.shape[0])
-            batch_num_tiles_list.append(num_tiles_list)
+                    image = to_pil_image(image)
+                tiles = dynamic_preprocess(image, image_size=self.image_size)
+                tile_tensors = torch.stack([self.transform(t) for t in tiles])  # (T_i, 3, 448, 448)
+            pixel_values_list.append(tile_tensors)
 
-        if len(pixel_values_list) > 0:
-            pixel_values = torch.cat(pixel_values_list, dim=0)
-        else:
-            pixel_values = torch.empty(0, 3, self.image_size, self.image_size, dtype=torch.bfloat16, device=self.device)
+        if not pixel_values_list:
+            raise ValueError("No images provided for preprocessing.")
 
-        return pixel_values, batch_num_tiles_list
+        pixel_values = torch.cat(pixel_values_list, dim=0)
+        if move_to_device:
+            pixel_values = pixel_values.to(dtype=torch.bfloat16, device=self.device)
+        num_tiles_list = [pv.shape[0] for pv in pixel_values_list]
+
+        return pixel_values, num_tiles_list
 
     def _build_multimodal_prompt(
         self,
-        batch_num_tiles_list: List[List[int]],
-        text_prompts: List[str]
-    ) -> List[str]:
+        num_tiles_list: List[int],
+        text_prompt: str
+    ) -> str:
+
+        prompt = ''
+        for i in range(len(num_tiles_list)):
+            prompt += f"Image-{i+1}: <image>\n"
+        prompt += text_prompt.strip()
 
         IMG_CONTEXT_TOKEN = "<IMG_CONTEXT>"
         IMG_START_TOKEN = "<img>"
         IMG_END_TOKEN = "</img>"
-        self.img_context_token_id = self.tokenizer.convert_tokens_to_ids(IMG_CONTEXT_TOKEN)
 
-        prompts = []
-        for num_tiles_list, text_prompt in zip(batch_num_tiles_list, text_prompts):
-            prompt_segments = []
-            for i, tile_count in enumerate(num_tiles_list):
-                token_count = self.model.num_image_token * tile_count
-                image_tokens = IMG_START_TOKEN + IMG_CONTEXT_TOKEN * token_count + IMG_END_TOKEN
-                prompt_segments.append(f"Image-{i+1}: {image_tokens}\n")
-            
-            final_prompt = "".join(prompt_segments) + text_prompt.strip()
-            prompts.append(final_prompt)
+        for tile_count in num_tiles_list:
+            token_count = self.model.num_image_token * tile_count
+            image_tokens = IMG_START_TOKEN + IMG_CONTEXT_TOKEN * token_count + IMG_END_TOKEN
+            prompt = prompt.replace("<image>", image_tokens, 1)
 
-        return prompts
+        return prompt
     
     def _prepare_and_fuse_embeddings(
         self,
-        prompts: List[str],
+        prompt: str,
         vit_embeds: torch.Tensor,
-        image_masks: torch.Tensor,
-        batch_num_tiles_list: List[List[int]]
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        image_mask: torch.Tensor,
+        num_tiles_list: List[int]
+    ) -> (torch.Tensor, torch.Tensor):
    
-        untruncated_ids = self.tokenizer(prompts, padding=False, truncation=False)["input_ids"]
-        true_sequence_length = max(len(ids) for ids in untruncated_ids) if len(untruncated_ids) > 0 else 0
+        untruncated_ids = self.tokenizer(prompt, return_tensors="pt").input_ids
+        true_sequence_length = untruncated_ids.shape[1]
 
         if true_sequence_length > self.max_text_length:
-            print("\n" + "="*80)
-            print(f" WARNING: Input prompt was TRUNCATED in batch!")
-            print(f"   - Max Length Allowed    : {self.max_text_length}")
-            print(f"   - Actual Max Length     : {true_sequence_length}")
-            print("="*80 + "\n")
+            logger.warning(
+                "Input prompt truncated: max_length=%s actual_length=%s prompt_prefix=%r",
+                self.max_text_length,
+                true_sequence_length,
+                prompt[:100],
+            )
 
-        model_inputs = self.tokenizer(prompts, return_tensors="pt", padding='max_length', truncation=True, max_length=self.max_text_length).to(self.device)
+        model_inputs = self.tokenizer(prompt, return_tensors="pt", padding='max_length', truncation=True, max_length=self.max_text_length).to(self.device)
         input_ids = model_inputs["input_ids"]
         attention_mask = model_inputs["attention_mask"]
 
+       
         img_token_mask = (input_ids == self.img_context_token_id)
+     
+        img_token_locations = torch.where(img_token_mask)[1]
+
+
         input_embeds = self.model.language_model.get_input_embeddings()(input_ids).clone()
 
         B, N, C = input_embeds.shape
+        input_embeds = input_embeds.reshape(B * N, C)
+        input_ids = input_ids.reshape(B * N)
+
+        selected = (input_ids == self.img_context_token_id)
+
         vit_embeds = vit_embeds.reshape(-1, C)
-        
-        tokens_per_tile = self.model.num_image_token 
-        vit_idx = 0
+        n_selected = int(selected.sum().item())
+        if n_selected != vit_embeds.shape[0]:
+            raise RuntimeError(
+                "Image embedding/token mismatch: selected_tokens=%s vit_tokens=%s selected_shape=%s vit_shape=%s"
+                % (n_selected, vit_embeds.shape[0], tuple(input_embeds[selected].shape), tuple(vit_embeds.shape))
+            )
+        input_embeds[selected] = input_embeds[selected] * 0.0 + vit_embeds
+
  
-        actual_vis_tokens_list = img_token_mask.sum(dim=1).tolist()
-            
-        for b in range(B):
-            expected_vis_tokens = sum(batch_num_tiles_list[b]) * tokens_per_tile
-            mask_b = img_token_mask[b]
-            actual_vis_tokens = actual_vis_tokens_list[b]
-            
-            item_vit_embeds = vit_embeds[vit_idx : vit_idx + expected_vis_tokens]
-            vit_idx += expected_vis_tokens
-            
-            if actual_vis_tokens > 0:
-                input_embeds[b, mask_b] = item_vit_embeds[:actual_vis_tokens]
-            
-            current_token_idx = 0
-            img_token_locations = torch.where(mask_b)[0]
-            
-            for i in range(len(batch_num_tiles_list[b])):
-                num_tiles_for_this_image = batch_num_tiles_list[b][i]
-                num_tokens_for_this_image = num_tiles_for_this_image * tokens_per_tile
+        tokens_per_tile = self.model.num_image_token 
+        current_token_idx = 0
+        if len(image_mask) != len(num_tiles_list):
+            raise ValueError(
+                f"image_mask length {len(image_mask)} does not match number of images {len(num_tiles_list)}"
+            )
+        for i in range(len(image_mask)):
            
-                if not image_masks[b][i]:
-                    start_offset = current_token_idx
-                    end_offset = min(current_token_idx + num_tokens_for_this_image, len(img_token_locations))
-                    if start_offset < end_offset:
-                        idxs = img_token_locations[start_offset:end_offset]
-                        attention_mask[b, idxs] = 0
-        
-                current_token_idx += num_tokens_for_this_image
-     
+            num_tiles_for_this_image = num_tiles_list[i]
+            num_tokens_for_this_image = num_tiles_for_this_image * tokens_per_tile
+       
+            if not image_mask[i]:
+                
+                start_idx = img_token_locations[current_token_idx]
+                end_idx = start_idx + num_tokens_for_this_image
+               
+                attention_mask[0, start_idx:end_idx] = 0
+    
+            current_token_idx += num_tokens_for_this_image
+
+        input_embeds = input_embeds.reshape(B, N, C)
         return input_embeds, attention_mask
+
+    def _extract_hidden_from_language_output(self, outputs):
+        if isinstance(outputs, tuple):
+            if len(outputs) > 0 and isinstance(outputs[0], torch.Tensor) and outputs[0].dim() == 3:
+                return outputs[0]
+            if len(outputs) > 2 and isinstance(outputs[2], (tuple, list)) and len(outputs[2]) > 0:
+                return outputs[2][-1]
+            raise RuntimeError("language_model tuple output does not contain usable hidden states.")
+        if hasattr(outputs, "hidden_states") and outputs.hidden_states:
+            return outputs.hidden_states[-1]
+        if hasattr(outputs, "last_hidden_state") and outputs.last_hidden_state is not None:
+            return outputs.last_hidden_state
+        raise RuntimeError("language_model output does not contain hidden states.")
 
     def get_fused_image_text_embedding_from_tensor_images(
         self,
-        image_tensors_batch: List[List[Union[Image.Image, torch.Tensor]]],
-        image_masks: torch.Tensor,
-        text_prompts: List[str],
+        image_tensors: list[Union[Image.Image, torch.Tensor]],
+        image_mask: torch.Tensor,
+        text_prompt: str,
         return_cls_only: bool = True,
     ):
 
-        pixel_values, batch_num_tiles_list = self._preprocess_images(image_tensors_batch)
+   
+        pixel_values, num_tiles_list = self._preprocess_images(image_tensors)
 
+       
         if pixel_values.shape[0] == 0:
-            print("Warning: No valid images to process after masking.")
-            vit_embeds = torch.empty(0, self.model.config.hidden_size).to(self.device, dtype=torch.bfloat16)
-        else:
-            vit_embeds = self.model.extract_feature(pixel_values)
-        
-        prompts = self._build_multimodal_prompt(batch_num_tiles_list, text_prompts)
-        inputs_embeds, attention_mask = self._prepare_and_fuse_embeddings(prompts, vit_embeds, image_masks, batch_num_tiles_list)
+            logger.warning("No valid images to process after masking.")
+
+        vit_embeds = self.model.extract_feature(pixel_values)
+        fused_embeds = vit_embeds  
+        prompt = self._build_multimodal_prompt(num_tiles_list, text_prompt)
+        inputs_embeds, attention_mask = self._prepare_and_fuse_embeddings(prompt, fused_embeds, image_mask, num_tiles_list)
 
         outputs = self.model.language_model(
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             output_hidden_states=True,
+            use_cache=False,
             return_dict=True,
         )
-        fused_hidden = outputs.hidden_states[-1]
 
+        fused_hidden = self._extract_hidden_from_language_output(outputs)
+
+        return fused_hidden[:, 0, :] if return_cls_only else fused_hidden
+
+    def get_fused_image_text_embeddings_batched(
+        self,
+        image_tensors_batch: Sequence[Sequence[Union[Image.Image, torch.Tensor]]],
+        image_masks: torch.Tensor,
+        text_prompts: Sequence[str],
+        return_cls_only: bool = True,
+    ) -> torch.Tensor:
+        batch_size = len(image_tensors_batch)
+        if batch_size == 0:
+            raise ValueError("image_tensors_batch must not be empty.")
+        if len(text_prompts) != batch_size:
+            raise ValueError(f"text_prompts length {len(text_prompts)} does not match batch_size {batch_size}")
+        if image_masks.shape[0] != batch_size:
+            raise ValueError(f"image_masks first dim {image_masks.shape[0]} does not match batch_size {batch_size}")
+
+        sample_pixels = []
+        sample_num_tiles = []
+        token_counts = []
+        for image_tensors in image_tensors_batch:
+            pixel_values, num_tiles_list = self._preprocess_images(image_tensors, move_to_device=False)
+            sample_pixels.append(pixel_values)
+            sample_num_tiles.append(num_tiles_list)
+            token_counts.append(sum(num_tiles_list) * int(self.model.num_image_token))
+
+        flat_pixels = torch.cat(sample_pixels, dim=0).to(dtype=torch.bfloat16, device=self.device)
+        vit_embeds_all = self.model.extract_feature(flat_pixels)
+        if vit_embeds_all.dim() == 3:
+            vit_embeds_all = vit_embeds_all.reshape(-1, vit_embeds_all.shape[-1])
+
+        total_expected_tokens = sum(token_counts)
+        if vit_embeds_all.shape[0] != total_expected_tokens:
+            raise RuntimeError(
+                f"Batched VIT embedding mismatch: expected {total_expected_tokens}, got {vit_embeds_all.shape[0]}"
+            )
+
+        batched_inputs = []
+        batched_attention_masks = []
+        offset = 0
+        for idx in range(batch_size):
+            token_count = token_counts[idx]
+            sample_vit = vit_embeds_all[offset:offset + token_count]
+            offset += token_count
+
+            prompt = self._build_multimodal_prompt(sample_num_tiles[idx], text_prompts[idx])
+            inputs_embeds, attention_mask = self._prepare_and_fuse_embeddings(
+                prompt=prompt,
+                vit_embeds=sample_vit,
+                image_mask=image_masks[idx],
+                num_tiles_list=sample_num_tiles[idx],
+            )
+            batched_inputs.append(inputs_embeds)
+            batched_attention_masks.append(attention_mask)
+
+        inputs_embeds = torch.cat(batched_inputs, dim=0)
+        attention_mask = torch.cat(batched_attention_masks, dim=0)
+
+        outputs = self.model.language_model(
+            inputs_embeds=inputs_embeds,
+            attention_mask=attention_mask,
+            output_hidden_states=True,
+            use_cache=False,
+            return_dict=True,
+        )
+        fused_hidden = self._extract_hidden_from_language_output(outputs)
         return fused_hidden[:, 0, :] if return_cls_only else fused_hidden
