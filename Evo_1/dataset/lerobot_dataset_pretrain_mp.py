@@ -414,12 +414,19 @@ class LeRobotDataset(Dataset):
 
                 with av.open(str(path_obj)) as container:
                     selected_frame = None
+                    last_frame = None
                     for frame in container.decode(video=0):
+                        last_frame = frame
                         if frame.time is not None and frame.time >= timestamp:
                             selected_frame = frame
                             break
                     if selected_frame is None:
-                        raise ValueError(f'No frame found at timestamp {timestamp} for {path_obj}')
+                        # Some videos end with timestamp rounding drift where the final
+                        # parquet timestamp is slightly larger than the last decodable
+                        # frame time. In that case, use the last available frame.
+                        if last_frame is None:
+                            raise ValueError(f'No frame found at timestamp {timestamp} for {path_obj}')
+                        selected_frame = last_frame
                     frames.append(Image.fromarray(selected_frame.to_ndarray(format='rgb24')))
                 continue
 

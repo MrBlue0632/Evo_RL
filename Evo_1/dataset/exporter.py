@@ -1,6 +1,9 @@
 import json
 import logging
+import multiprocessing as mp
+import os
 import pickle
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -14,6 +17,8 @@ from .utils import atomic_write_json, dataset_cache_root, fingerprint_payload
 logger = logging.getLogger(__name__)
 LEGACY_MANIFEST_SCHEMA_VERSION = 1
 INDEXED_MANIFEST_SCHEMA_VERSION = 2
+_EXPORT_SHARED_DATASET = None
+_EXPORT_SHARED_IMAGE_CODEC = "png"
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -68,6 +73,23 @@ def _encode_image(image: Image.Image, codec: str = "png", quality: int = 95) -> 
     else:
         raise ValueError(f"Unsupported cache_image_codec: {codec}")
     return buffer.getvalue()
+
+
+def _export_sample_record(sample_idx: int) -> Dict[str, Any]:
+    if _EXPORT_SHARED_DATASET is None:
+        raise RuntimeError("Shared export dataset is not initialized")
+
+    raw_item = _EXPORT_SHARED_DATASET._load_raw_item(sample_idx)
+    encoded_images = [_encode_image(image, codec=_EXPORT_SHARED_IMAGE_CODEC) for image in raw_item["frames"]]
+    return {
+        "arm_key": raw_item["arm_key"],
+        "dataset_key": raw_item["dataset_key"],
+        "prompt": raw_item["prompt"],
+        "state": _to_jsonable(raw_item["state"]),
+        "action": _to_jsonable(raw_item["action"]),
+        "image_codec": _EXPORT_SHARED_IMAGE_CODEC,
+        "images_encoded": encoded_images,
+    }
 
 
 class _IndexedShardWriter:
@@ -172,19 +194,42 @@ def _export_cached_dataset_indexed(config: Dict[str, Any], dataset_config: Dict[
     image_codec = str(config.get("cache_image_codec", "png")).lower()
     if image_codec not in {"png", "jpeg"}:
         raise ValueError(f"Unsupported cache_image_codec: {image_codec}")
+    export_workers = int(config.get("cache_export_workers", config.get("dataset_num_workers", 0) or 0))
+    if export_workers <= 0:
+        export_workers = max(1, min(8, os.cpu_count() or 1))
+    export_workers = max(1, min(export_workers, os.cpu_count() or export_workers))
+    export_chunksize = max(1, int(config.get("cache_export_chunksize", 16)))
 
-    for sample_idx in tqdm(range(len(dataset)), desc="Export cached dataset (indexed_v2)"):
-        raw_item = dataset._load_raw_item(sample_idx)
-        encoded_images = [_encode_image(image, codec=image_codec) for image in raw_item["frames"]]
-        writer.add_record({
-            "arm_key": raw_item["arm_key"],
-            "dataset_key": raw_item["dataset_key"],
-            "prompt": raw_item["prompt"],
-            "state": _to_jsonable(raw_item["state"]),
-            "action": _to_jsonable(raw_item["action"]),
-            "image_codec": image_codec,
-            "images_encoded": encoded_images,
-        })
+    logger.info(
+        "Exporting cached dataset with %s worker(s), chunksize=%s, image_codec=%s",
+        export_workers,
+        export_chunksize,
+        image_codec,
+    )
+
+    global _EXPORT_SHARED_DATASET, _EXPORT_SHARED_IMAGE_CODEC
+    _EXPORT_SHARED_DATASET = dataset
+    _EXPORT_SHARED_IMAGE_CODEC = image_codec
+    try:
+        if export_workers == 1:
+            iterator = map(_export_sample_record, range(len(dataset)))
+        else:
+            mp_ctx = mp.get_context("fork")
+            with ProcessPoolExecutor(max_workers=export_workers, mp_context=mp_ctx) as executor:
+                iterator = executor.map(
+                    _export_sample_record,
+                    range(len(dataset)),
+                    chunksize=export_chunksize,
+                )
+                for record in tqdm(iterator, total=len(dataset), desc="Export cached dataset (indexed_v2)"):
+                    writer.add_record(record)
+                iterator = None
+
+        if iterator is not None:
+            for record in tqdm(iterator, total=len(dataset), desc="Export cached dataset (indexed_v2)"):
+                writer.add_record(record)
+    finally:
+        _EXPORT_SHARED_DATASET = None
 
     index_obj = writer.finalize()
     atomic_write_json(index_path, _to_jsonable({"records": index_obj["records"]}))
