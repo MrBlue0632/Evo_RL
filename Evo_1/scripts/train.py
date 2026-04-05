@@ -850,7 +850,7 @@ if __name__ == "__main__":
     parser.add_argument("--cache_dir", type=str, default=None)
     parser.add_argument("--cache_format", type=str, default="indexed_v2", choices=["indexed_v2", "legacy"])
     parser.add_argument("--cache_shard_size_mb", type=int, default=512)
-    parser.add_argument("--cache_image_codec", type=str, default="png", choices=["png", "jpeg"])
+    parser.add_argument("--cache_image_codec", type=str, default="jpeg", choices=["png", "jpeg"])
     parser.add_argument("--dataset_num_workers", type=int, default=None)
     parser.add_argument(
         "--auto_export_cached_dataset",

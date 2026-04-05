@@ -18,7 +18,6 @@ from torchvision.transforms.functional import InterpolationMode
 from tqdm.auto import tqdm
 
 from .cached_dataset import CachedLeRobotDataset
-from .exporter import export_legacy_cached_dataset
 from .lerobot_dataset_pretrain_mp import LeRobotDataset
 from .utils import atomic_write_json, dataset_cache_root, fingerprint_payload, normalize_minmax, pad_tensor
 
@@ -26,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 INDEXED_MANIFEST_SCHEMA_VERSION = 2
 _EXPORT_SHARED_DATASET = None
-_EXPORT_SHARED_IMAGE_CODEC = "png"
+_EXPORT_SHARED_IMAGE_CODEC = "jpeg"
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -43,16 +42,34 @@ def _to_jsonable(value: Any) -> Any:
     return value
 
 
+def _resolve_cache_strategy(config: Dict[str, Any]) -> Tuple[str, str]:
+    requested_format = str(config.get("cache_format", "indexed_v2")).lower()
+    requested_codec = str(config.get("cache_image_codec", "jpeg")).lower()
+
+    if requested_format == "legacy":
+        # Keep CLI compatibility but avoid fragmented per-sample media files.
+        effective_format = "indexed_v2"
+        effective_codec = "jpeg"
+    elif requested_format == "indexed_v2":
+        effective_format = "indexed_v2"
+        effective_codec = requested_codec
+    else:
+        raise ValueError(f"Unknown cache_format: {requested_format}")
+
+    if effective_codec not in {"png", "jpeg"}:
+        raise ValueError(f"Unsupported cache_image_codec: {effective_codec}")
+    return effective_format, effective_codec
+
+
 def build_export_key(config: Dict[str, Any], dataset_config: Dict[str, Any]) -> str:
-    cache_format = str(config.get("cache_format", "indexed_v2")).lower()
-    cache_image_codec = str(config.get("cache_image_codec", "png")).lower()
+    effective_format, effective_codec = _resolve_cache_strategy(config)
     return fingerprint_payload({
         "dataset_config": dataset_config,
         "image_size": config.get("image_size", 448),
         "horizon": config.get("horizon", 50),
         "max_samples_per_file": config.get("max_samples_per_file"),
-        "cache_format": cache_format,
-        "cache_image_codec": cache_image_codec,
+        "cache_format": effective_format,
+        "cache_image_codec": effective_codec,
         "cache_shard_size_mb": int(config.get("cache_shard_size_mb", 512)),
         "cache_schema": 5,
     })
@@ -78,7 +95,7 @@ def _build_dataset_for_export(config: Dict[str, Any], dataset_config: Dict[str, 
     )
 
 
-def _encode_image(image: Image.Image, codec: str = "png", quality: int = 95) -> bytes:
+def _encode_image(image: Image.Image, codec: str = "jpeg", quality: int = 95) -> bytes:
     from io import BytesIO
 
     buffer = BytesIO()
@@ -98,15 +115,19 @@ def _export_sample_record(sample_idx: int) -> Dict[str, Any]:
 
     raw_item = _EXPORT_SHARED_DATASET._load_raw_item(sample_idx)
     encoded_images = [_encode_image(image, codec=_EXPORT_SHARED_IMAGE_CODEC) for image in raw_item["frames"]]
-    return {
+    record = {
         "arm_key": raw_item["arm_key"],
         "dataset_key": raw_item["dataset_key"],
         "prompt": raw_item["prompt"],
         "state": _to_jsonable(raw_item["state"]),
         "action": _to_jsonable(raw_item["action"]),
         "image_codec": _EXPORT_SHARED_IMAGE_CODEC,
-        "images_encoded": encoded_images,
     }
+    if _EXPORT_SHARED_IMAGE_CODEC == "jpeg":
+        record["images_jpeg"] = encoded_images
+    else:
+        record["images_encoded"] = encoded_images
+    return record
 
 
 class _IndexedShardWriter:
@@ -161,9 +182,7 @@ def _export_indexed_cached_dataset(config: Dict[str, Any], dataset_config: Dict[
     index_path = export_root / "index.json"
     dataset = _build_dataset_for_export(config, dataset_config)
     writer = _IndexedShardWriter(export_root, shard_size_mb=int(config.get("cache_shard_size_mb", 512)))
-    image_codec = str(config.get("cache_image_codec", "png")).lower()
-    if image_codec not in {"png", "jpeg"}:
-        raise ValueError(f"Unsupported cache_image_codec: {image_codec}")
+    _, image_codec = _resolve_cache_strategy(config)
 
     export_workers = int(config.get("cache_export_workers", config.get("dataset_num_workers", 0) or 0))
     if export_workers <= 0:
@@ -231,12 +250,10 @@ def export_cached_dataset(config: Dict[str, Any], dataset_config: Dict[str, Any]
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     export_root = manifest_path.parent
     export_key = export_root.name
-    cache_format = str(config.get("cache_format", "indexed_v2")).lower()
-    if cache_format == "legacy":
-        return export_legacy_cached_dataset(config, dataset_config, export_root, export_key)
-    if cache_format == "indexed_v2":
-        return _export_indexed_cached_dataset(config, dataset_config, export_root, export_key)
-    raise ValueError(f"Unknown cache_format: {cache_format}")
+    effective_format, _ = _resolve_cache_strategy(config)
+    if effective_format != "indexed_v2":
+        raise ValueError(f"Unsupported effective cache_format: {effective_format}")
+    return _export_indexed_cached_dataset(config, dataset_config, export_root, export_key)
 
 
 class _ShardReader:
@@ -382,9 +399,9 @@ class IndexedCacheDataset(Dataset):
         arm_key = sample["arm_key"]
         norm_stats = self.arm2stats_dict[arm_key]
 
-        encoded_images = sample.get("images_encoded")
+        encoded_images = sample.get("images_jpeg")
         if encoded_images is None:
-            encoded_images = sample.get("images_jpeg")
+            encoded_images = sample.get("images_encoded")
         if encoded_images is None:
             raise KeyError("Indexed sample is missing both images_encoded and images_jpeg fields.")
 
