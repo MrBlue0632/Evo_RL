@@ -13,9 +13,9 @@ set -euo pipefail
 #
 # Key environment overrides:
 #   NUM_PROCESSES=4       # Number of GPUs
-#   BATCH_SIZE=8          # Stage1 batch size
+#   BATCH_SIZE=16         # Stage1 batch size
 #   STAGE1_STEPS=5000     # Stage1 training steps
-#   STAGE2_STEPS=20000    # Stage2 training steps
+#   STAGE2_STEPS=80000    # Stage2 training steps
 #   RUN_ROOT=/path/runs   # Output directory for checkpoints & logs
 # ============================================================
 
@@ -23,7 +23,7 @@ MODE="${1:-all}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$SCRIPT_DIR/Evo_1"
-DATASET_TEMPLATE_CONFIG="${REPO_DIR}/dataset/so101.yaml"
+DATASET_TEMPLATE_CONFIG="${REPO_DIR}/config/so101.yaml"
 
 if [[ -z "${DATASET_BASE:-}" ]]; then
   for candidate in \
@@ -94,13 +94,16 @@ export DATASET_DIR="${DATASET_BASE}/s0"
 export DATASET_CONFIG="$GENERATED_DATASET_CONFIG"
 
 # --- Unified training defaults ---
-export RUN_ROOT="${RUN_ROOT:-$SCRIPT_DIR/runs/so101_put_yellow_on_green}"
-export RUN_NAME="${RUN_NAME:-so101_put_yellow_stage1}"
-export STAGE2_RUN_NAME="${STAGE2_RUN_NAME:-so101_put_yellow_stage2}"
-export STAGE2_BATCH_SIZE="${STAGE2_BATCH_SIZE:-2}"
-export STAGE2_STEPS="${STAGE2_STEPS:-20000}"
-export STAGE2_GRAD_ACCUM_STEPS="${STAGE2_GRAD_ACCUM_STEPS:-4}"
-source "$REPO_DIR/scripts/trainconfig.sh"
+TRAINCONFIG_PYTHON="${TRAINCONFIG_PYTHON:-python3}"
+trainconfig_exports="$(
+  "$TRAINCONFIG_PYTHON" "$REPO_DIR/scripts/trainconfig.py" \
+    --repo-dir "$REPO_DIR" \
+    --run-root "${RUN_ROOT:-$SCRIPT_DIR/runs/so101_put_yellow_on_green}" \
+    --run-name "${RUN_NAME:-so101_put_yellow_stage1}" \
+    --stage2-run-name "${STAGE2_RUN_NAME:-so101_put_yellow_stage2}" \
+    --print-shell
+)"
+eval "$trainconfig_exports"
 
 # --- SO101 dimensions (6-DOF) ---
 export STATE_DIM=6
@@ -263,24 +266,26 @@ COMMON_ARGS=(
   --action_head flowmatching
   --augmentation_mode "$AUGMENTATION_MODE"
   --augmentation_prob "$AUGMENTATION_PROB"
-  --lr 1e-5
-  --dropout 0.2
-  --weight_decay 1e-3
+  --lr "$LR"
+  --dropout "$DROPOUT"
+  --weight_decay "$WEIGHT_DECAY"
   --batch_size "$BATCH_SIZE"
-  --image_size 448
-  --log_interval 10
-  --ckpt_interval 2500
-  --warmup_steps 1000
-  --grad_clip_norm 1.0
-  --num_layers 8
-  --horizon 50
+  --image_size "$IMAGE_SIZE"
+  --log_interval "$LOG_INTERVAL"
+  --warmup_steps "$WARMUP_STEPS"
+  --grad_clip_norm "$GRAD_CLIP_NORM"
+  --num_layers "$NUM_LAYERS"
+  --horizon "$HORIZON"
   --disable_wandb
   --disable_swanlab
-  --vlm_name OpenGVLab/InternVL3-1B
+  --vlm_name "$VLM_NAME"
   --dataset_config_path "$DATASET_CONFIG"
   --cache_dir "$CACHE_DIR"
   --cache_format "$CACHE_FORMAT"
+  --cache_image_codec "$CACHE_IMAGE_CODEC"
   --cache_shard_size_mb "$CACHE_SHARD_SIZE_MB"
+  --cache_export_workers "$CACHE_EXPORT_WORKERS"
+  --cache_export_chunksize "$CACHE_EXPORT_CHUNKSIZE"
   --dataset_num_workers "$DATASET_NUM_WORKERS"
   --num_workers "$NUM_WORKERS"
   --prefetch_factor "$PREFETCH_FACTOR"
@@ -388,6 +393,7 @@ resolve_stage1_resume_path() {
 
 run_stage1() {
   "${LAUNCH_CMD[@]}" "${COMMON_ARGS[@]}" \
+    --ckpt_interval "$STAGE1_CKPT_INTERVAL" \
     --run_name "$RUN_NAME" \
     --max_steps "$STAGE1_STEPS" \
     --finetune_action_head \
@@ -406,6 +412,7 @@ run_stage2() {
   "${LAUNCH_CMD[@]}" "${COMMON_ARGS[@]}" \
     --batch_size "$STAGE2_BATCH_SIZE" \
     --gradient_accumulation_steps "$STAGE2_GRAD_ACCUM_STEPS" \
+    --ckpt_interval "$STAGE2_CKPT_INTERVAL" \
     --run_name "$STAGE2_RUN_NAME" \
     --max_steps "$STAGE2_STEPS" \
     --finetune_vlm \
@@ -422,6 +429,7 @@ run_resume() {
   "${LAUNCH_CMD[@]}" "${COMMON_ARGS[@]}" \
     --batch_size "$STAGE2_BATCH_SIZE" \
     --gradient_accumulation_steps "$STAGE2_GRAD_ACCUM_STEPS" \
+    --ckpt_interval "$STAGE2_CKPT_INTERVAL" \
     --run_name "$STAGE2_RUN_NAME" \
     --max_steps "$STAGE2_STEPS" \
     --finetune_vlm \

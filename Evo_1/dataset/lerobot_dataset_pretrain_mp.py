@@ -1,536 +1,717 @@
+#use lerobot_dataset_pretrain_mp.py for multithreading load dataset
+import os
 import io
+import torch
+import random
 import json
-import logging
-import multiprocessing as mp
-import pickle
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
-
 import numpy as np
 import pandas as pd
-import torch
-import torchvision.transforms as T
 from PIL import Image
+from pathlib import Path
+from tqdm.auto import tqdm  
+from typing import List, Union, Dict, Any
 from torch.utils.data import Dataset
+import torchvision.transforms as T
 from torchvision.transforms.functional import InterpolationMode
-from tqdm.auto import tqdm
+from torchvision.transforms import ToTensor
+from collections.abc import Iterable
+import multiprocessing as mp
+import logging
+import pickle
+from enum import Enum
 
-try:
-    from .utils import atomic_write_bytes, atomic_write_json, dataset_cache_root, fingerprint_payload, normalize_minmax, pad_tensor
-except ImportError:
-    from dataset.utils import atomic_write_bytes, atomic_write_json, dataset_cache_root, fingerprint_payload, normalize_minmax, pad_tensor
+from dataset.dataset_process_suite import get_suite, BaseProcessSuite
 
-logger = logging.getLogger(__name__)
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
 
+class NormalizationType(str, Enum):
+    # fmt: off
+    NORMAL = "normal"               # Normalize to Mean = 0, Stdev = 1
+    BOUNDS = "bounds"               # Normalize to Interval = [-1, 1]
+    BOUNDS_Q99 = "bounds_q99" 
 
-def compute_lerobot_normalization_stats_from_minmax(jsonl_path: Path) -> Dict[str, Dict[str, List[float]]]:
+def compute_lerobot_normalization_stats_from_minmax(jsonl_path, relative_path=None):
     state_mins, state_maxs = [], []
     action_mins, action_maxs = [], []
 
-    with open(jsonl_path, 'r', encoding='utf-8') as handle:
-        for line in tqdm(handle, desc=f'Extracting min/max from {jsonl_path.name}'):
-            obj = json.loads(line)
-            stats = obj.get('stats', {})
-            try:
-                state_mins.append(stats['observation.state']['min'])
-                state_maxs.append(stats['observation.state']['max'])
-                action_mins.append(stats['action']['min'])
-                action_maxs.append(stats['action']['max'])
-            except KeyError as exc:
-                logger.warning('Skipping abnormal stats line in %s: %s', jsonl_path, exc)
+    if relative_path is None:
+        with open(jsonl_path, "r") as f:
+            for line in tqdm(f, desc="Extracting min/max"):
+                obj = json.loads(line)
+                stats = obj.get("stats", {})
+                try:
+                    state_mins.append(stats["observation.state"]["min"])
+                    state_maxs.append(stats["observation.state"]["max"])
+                    action_mins.append(stats["action"]["min"])
+                    action_maxs.append(stats["action"]["max"])
+                except Exception as e:
+                    print(f"skipping abnormal line: {e}")
+    else:
+        with open(jsonl_path, "r") as f:
+            for line in tqdm(f, desc="Extracting min/max"):
+                obj = json.loads(line)
+                stats = obj.get("stats", {})
+                try:
+                    state_mins.append(stats["observation.state"]["min"])
+                    state_maxs.append(stats["observation.state"]["max"])
+                except Exception as e:
+                    print(f"skipping abnormal line: {e}")
 
-    if not state_mins or not action_mins:
-        raise ValueError(f'No valid normalization stats found in {jsonl_path}')
+        with open(relative_path, "r") as f:
+            for line in tqdm(f, desc="Extracting relative action min/max"):
+                obj = json.loads(line)
+                stats = obj.get("stats", {})
+                try:
+                    action_mins.append(stats["action_relative"]["min"])
+                    action_maxs.append(stats["action_relative"]["max"])
+                except Exception as e:
+                    print(f"skipping abnormal line: {e}")
+
+
+    state_min_global = np.min(np.array(state_mins), axis=0).tolist()
+    state_max_global = np.max(np.array(state_maxs), axis=0).tolist()
+    action_min_global = np.min(np.array(action_mins), axis=0).tolist()
+    action_max_global = np.max(np.array(action_maxs), axis=0).tolist()
 
     return {
-        'observation.state': {
-            'min': np.min(np.asarray(state_mins), axis=0).tolist(),
-            'max': np.max(np.asarray(state_maxs), axis=0).tolist(),
-        },
-        'action': {
-            'min': np.min(np.asarray(action_mins), axis=0).tolist(),
-            'max': np.max(np.asarray(action_maxs), axis=0).tolist(),
-        },
+        "observation.state": {"min": state_min_global, "max": state_max_global},
+        "action": {"min": action_min_global, "max": action_max_global}
     }
 
-
-def merge_lerobot_stats(stats_list: List[Dict[str, Dict[str, List[float]]]]) -> Dict[str, Dict[str, List[float]]]:
+def merge_lerobot_stats(stats_list: List[Dict[str, Dict[str, List[float]]]]) -> Dict:
     if not stats_list:
-        raise ValueError('stats_list must not be empty')
-    state_mins = [np.array(d['observation.state']['min']) for d in stats_list]
-    state_maxs = [np.array(d['observation.state']['max']) for d in stats_list]
-    action_mins = [np.array(d['action']['min']) for d in stats_list]
-    action_maxs = [np.array(d['action']['max']) for d in stats_list]
-    return {
-        'observation.state': {
-            'min': np.min(np.stack(state_mins), axis=0).tolist(),
-            'max': np.max(np.stack(state_maxs), axis=0).tolist(),
-        },
-        'action': {
-            'min': np.min(np.stack(action_mins), axis=0).tolist(),
-            'max': np.max(np.stack(action_maxs), axis=0).tolist(),
-        },
-    }
+        raise ValueError("stats_list cannot be empty when merging normalization stats")
 
+    merged = {}
+    for space in ["observation.state", "action"]:
+        merged[space] = {}
+        metric_keys = set()
+        for stats in stats_list:
+            metric_keys.update(stats.get(space, {}).keys())
 
-def _dump_pickle_bytes(payload: Dict[str, Any]) -> bytes:
-    buffer = io.BytesIO()
-    pickle.dump(payload, buffer)
-    return buffer.getvalue()
+        for metric in metric_keys:
+            tensors = [np.array(stats[space][metric]) for stats in stats_list if metric in stats.get(space, {})]
+            if not tensors:
+                continue
+                        
+            # auto align dimensions by padding
+            max_dim = max(t.shape[0] for t in tensors)
+            aligned_tensors = []
+            for t in tensors:
+                if t.shape[0] < max_dim:
+                    pad_width = max_dim - t.shape[0]
+                    if metric in {"min", "q01"}:
+                        pad_val = np.inf
+                    elif metric in {"max", "q99"}:
+                        pad_val = -np.inf
+                    elif metric in {"mean", "std"}:
+                        pad_val = np.nan
+                    else:
+                        pad_val = 0.0
+                    
+                    padded = np.pad(t, (0, pad_width), constant_values=pad_val)
+                    aligned_tensors.append(padded)
+                else:
+                    aligned_tensors.append(t)
+            
+            stacked = np.stack(aligned_tensors)
 
+            if metric in {"min", "q01"}:
+                merged_val = np.min(stacked, axis=0)
+            elif metric in {"max", "q99"}:
+                merged_val = np.max(stacked, axis=0)
+            elif metric in {"mean", "std"}:
+                merged_val = np.nanmean(stacked, axis=0) 
+                merged_val = np.nan_to_num(merged_val, nan=0.0) 
+            else:
+                merged_val = stacked[0]
 
-def _default_view_map() -> Dict[str, str]:
-    return {
-        'image_1': 'observation.images.image_1',
-        'image_2': 'observation.images.image_2',
-        'image_3': 'observation.images.image_3',
-    }
+            merged[space][metric] = merged_val.tolist()
 
-
-def _build_cache_key(dataset_path: Path, action_horizon: int, max_samples_per_file: Optional[int]) -> str:
-    return fingerprint_payload({
-        'dataset_path': str(dataset_path.resolve()),
-        'action_horizon': action_horizon,
-        'max_samples_per_file': max_samples_per_file,
-        'cache_schema': 2,
-    })
+    return merged
 
 
 def _process_parquet_file_worker(args):
-    (
-        parquet_path,
-        arm_name,
-        dataset_name,
-        dataset_config,
-        dataset_path,
-        task_mapping,
-        action_horizon,
-        max_samples_per_file,
-        cache_dir,
-    ) = args
-
+    parquet_path, arm_name, dataset_name, dataset_config, dataset_path, task_mapping, action_horizon, max_samples_per_file, cache_dir = args
+    
+    use_delta_action = dataset_config.get('use_delta_action', False)
+    
+    suite_name = dataset_config.get('process_suite', 'default')
+    suite_config = dataset_config.get('suite_config', {})
+    
     try:
-        view_map = dataset_config.get('view_map') or _default_view_map()
+        suite = get_suite(suite_name, suite_config)
+        
+        view_map = dataset_config.get('view_map', None)
+        if not view_map:
+            logging.info(f"did not find view_map for '{arm_name}-{dataset_name}', use default mapping")
+            default_keys = ["image_1", "image_2", "image_3"]
+            view_map = {key: f"observation.images.{key}" for key in default_keys}
+
         df = pd.read_parquet(parquet_path)
 
-        last_row = df.iloc[-1:]
+        last_row = df.iloc[-1:]  
         padding_rows = pd.concat([last_row] * action_horizon, ignore_index=True)
         df = pd.concat([df, padding_rows], ignore_index=True)
+
         if max_samples_per_file is not None:
             df = df.head(max_samples_per_file)
 
-        episode_files = []
-        for index in range(len(df) - action_horizon + 1):
-            start_idx = index
-            end_idx = index + action_horizon
-            cache_subdir = cache_dir / arm_name / dataset_name / parquet_path.parent.name / parquet_path.stem
-            cache_filepath = cache_subdir / f'{start_idx}_{end_idx}.pkl'
-            if cache_filepath.exists():
-                episode_files.append(str(cache_filepath))
-                continue
+        cache_subdir = cache_dir / arm_name / dataset_name / parquet_path.parent.name
+        cache_subdir.mkdir(parents=True, exist_ok=True)
+        cache_key = f"{parquet_path.stem}_h{action_horizon}_m{max_samples_per_file if max_samples_per_file is not None else 'all'}"
+        shard_path = cache_subdir / f"{cache_key}.bin"
+        index_path = cache_subdir / f"{cache_key}.index.json"
+        tmp_shard_path = cache_subdir / f"{cache_key}.bin.tmp"
+        tmp_index_path = cache_subdir / f"{cache_key}.index.json.tmp"
 
-            sub_df = df.iloc[index:index + action_horizon]
-            base_video_path = dataset_path / 'videos' / parquet_path.parent.name
-            video_paths = {}
-            for view_key, view_folder in view_map.items():
-                full_path = base_video_path / view_folder / f'{parquet_path.stem}.mp4'
-                if full_path.exists():
-                    video_paths[view_key] = str(full_path)
+        # Reuse indexed shard cache if available.
+        if shard_path.exists() and index_path.exists():
+            try:
+                with open(index_path, "r", encoding="utf-8") as f:
+                    indexed_refs = json.load(f)
+                if indexed_refs:
+                    return indexed_refs, None
+            except Exception as e:
+                logging.warning("failed to load index file %s: %s, rebuilding shard", index_path, e)
 
-            task_index = sub_df.iloc[0].get('task_index')
-            prompt = task_mapping.get(task_index, '') if task_index is not None else ''
-            episode = {
-                'arm_key': arm_name,
-                'dataset_key': dataset_name,
-                'prompt': prompt,
-                'state': sub_df.iloc[0].get('observation.state'),
-                'action': [row['action'] for _, row in sub_df.iterrows()],
-                'video_paths': video_paths,
-                'timestamp': sub_df.iloc[0].get('timestamp'),
-            }
-            atomic_write_bytes(cache_filepath, _dump_pickle_bytes(episode))
-            episode_files.append(str(cache_filepath))
-        return episode_files, None
-    except Exception as exc:
-        return [], f'Error processing file {parquet_path}: {exc}'
+        episode_refs = []
+        offset = 0
+        with open(tmp_shard_path, "wb") as shard_f:
+            for i in range(len(df) - action_horizon + 1):
+                sub_df = df.iloc[i: i + action_horizon]
 
+                # use process suite to extract state and actions
+                processed_data = suite.process(sub_df, use_delta_action=use_delta_action)
+                init_state = processed_data.state
+                actions = processed_data.actions
+
+                video_paths = {}
+                base_video_path = dataset_path / "videos" / parquet_path.parent.name
+                for view_key, view_folder in view_map.items():
+                    full_path = base_video_path / view_folder / f"{parquet_path.stem}.mp4"
+                    if full_path.exists():
+                        video_paths[view_key] = str(full_path)
+                    else:
+                        logging.warning(f"missing video file: {full_path}")
+
+                task_index = sub_df.iloc[0].get("task_index", None)
+                if task_index is not None and task_index in task_mapping:
+                    prompt = task_mapping[task_index]
+                else:
+                    logging.info(f"cannot find task description from task_index={task_index}")
+                    prompt = ""
+
+                episode = {
+                    "arm_key": arm_name,
+                    "dataset_key": dataset_name,
+                    "prompt": prompt,
+                    "state": init_state,
+                    "action": actions,
+                    "video_paths": video_paths,
+                    "timestamp": sub_df.iloc[0].get("timestamp", None),
+                }
+                payload = pickle.dumps(episode, protocol=pickle.HIGHEST_PROTOCOL)
+                shard_f.write(payload)
+                episode_refs.append({
+                    "shard_path": str(shard_path),
+                    "offset": offset,
+                    "size": len(payload),
+                })
+                offset += len(payload)
+
+        with open(tmp_index_path, "w", encoding="utf-8") as f:
+            json.dump(episode_refs, f)
+        os.replace(tmp_shard_path, shard_path)
+        os.replace(tmp_index_path, index_path)
+        return episode_refs, None
+
+    except Exception as e:
+        if 'tmp_shard_path' in locals() and Path(tmp_shard_path).exists():
+            Path(tmp_shard_path).unlink(missing_ok=True)
+        if 'tmp_index_path' in locals() and Path(tmp_index_path).exists():
+            Path(tmp_index_path).unlink(missing_ok=True)
+        error_msg = f"Error processing file {parquet_path}: {str(e)}"
+        logging.error(error_msg)
+        return [], error_msg
 
 class LeRobotDataset(Dataset):
     def __init__(
         self,
         config: Dict[str, Any],
         image_size: int = 448,
-        max_samples_per_file: Optional[int] = None,
-        video_backend: str = 'av',
+        max_samples_per_file: Union[int, None] = None,
+        video_backend: str = "av", # TODO: 
         action_horizon: int = 50,
-        video_backend_kwargs: Optional[Dict[str, Any]] = None,
+        video_backend_kwargs: Dict[str, Any] = None,
         binarize_gripper: bool = False,
-        cache_dir: Optional[Union[str, Path]] = None,
-        use_augmentation: bool = False,
-        augmentation_mode: str = 'legacy_mix',
-        augmentation_prob: float = 0.5,
-        num_cache_workers: Optional[int] = None,
-        episode_cache_mode: str = 'pkl',
+        cache_dir: Union[str, Path] = None,  
+        use_augmentation: bool = False
     ):
         self.config = config
+
         sorted_datasets = sorted(self.config['data_groups'].keys())
-        self.arm_to_embodiment_id = {key: index for index, key in enumerate(sorted_datasets)}
+        self.arm_to_embodiment_id = {key: i for i, key in enumerate(sorted_datasets)}
+
         self.max_action_dim = config['max_action_dim']
         self.max_state_dim = config['max_state_dim']
         self.max_views = config['max_views']
+
         self.image_size = image_size
         self.max_samples_per_file = max_samples_per_file
         self.binarize_gripper = binarize_gripper
         self.use_augmentation = use_augmentation
-        self.augmentation_mode = str(augmentation_mode).lower()
-        self.augmentation_prob = float(augmentation_prob)
-        if self.augmentation_mode not in {'legacy_mix', 'always', 'off'}:
-            raise ValueError(f'Unknown augmentation_mode: {augmentation_mode}')
-        self.augmentation_prob = min(max(self.augmentation_prob, 0.0), 1.0)
-        self.cache_root = dataset_cache_root(cache_dir)
-        self.cache_root.mkdir(parents=True, exist_ok=True)
-        self.data: List[str] = []
-        self.arm2stats_dict: Dict[str, Dict[str, Dict[str, List[float]]]] = {}
+
+
+        if cache_dir is None:
+            self.cache_dir = Path("/the/path/to/your/train_data_cache") # Need to change to your own path
+        else:
+            self.cache_dir = Path(cache_dir)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        
+        self.data = []  
+        self.arm2stats_dict = None
         self.action_horizon = action_horizon
         self.video_backend = video_backend
-        self.video_backend_kwargs = video_backend_kwargs or {}
-        self.num_cache_workers = num_cache_workers
-        self.episode_cache_mode = episode_cache_mode
+        self.video_backend_kwargs = video_backend_kwargs or {}  
+
+        if self.video_backend == "decord" and not self.video_backend_kwargs:
+            self.video_backend_kwargs = {"ctx": "cpu"}  
 
         self._load_metadata()
         self._load_trajectories()
 
         self.basic_transform = T.Compose([
-            T.Resize((self.image_size, self.image_size), interpolation=InterpolationMode.BICUBIC),
-            T.ToTensor(),
+            T.Resize((448, 448), interpolation=InterpolationMode.BICUBIC),
+            T.ToTensor()
         ])
+
         self.aug_transform = T.Compose([
-            T.RandomResizedCrop(self.image_size, scale=(0.95, 1.0), interpolation=InterpolationMode.BICUBIC),
-            T.RandomRotation(degrees=(-5, 5), interpolation=InterpolationMode.BICUBIC),
+            T.RandomResizedCrop(448, scale=(0.95, 1.0), interpolation=InterpolationMode.BICUBIC),
+            T.RandomRotation(degrees=(-5, 5), interpolation=InterpolationMode.BICUBIC), 
             T.ColorJitter(brightness=0.3, contrast=0.4, saturation=0.5, hue=0.08),
-            T.ToTensor(),
+            T.ToTensor()
         ])
-
-    def _choose_image_transform(self):
-        if (not self.use_augmentation) or self.augmentation_mode == 'off':
-            return self.basic_transform
-        if self.augmentation_mode == 'always':
-            return self.aug_transform
-        if torch.rand((), dtype=torch.float32).item() < self.augmentation_prob:
-            return self.aug_transform
-        return self.basic_transform
-
-    def _stats_cache_path(self, dataset_path: Path) -> Path:
-        cache_key = _build_cache_key(dataset_path, self.action_horizon, self.max_samples_per_file)
-        return self.cache_root / 'stats' / f'{dataset_path.name}_{cache_key}.json'
-
-    def _load_or_compute_stats(self, dataset_path: Path) -> Dict[str, Dict[str, List[float]]]:
-        source_stats_path = dataset_path / 'meta' / 'stats.json'
-        if source_stats_path.exists():
-            with open(source_stats_path, 'r', encoding='utf-8') as handle:
-                return json.load(handle)
-
-        stats_path = dataset_path / 'meta' / 'episodes_stats.jsonl'
-        if not stats_path.exists():
-            raise FileNotFoundError(f'normalization stats file not found: {stats_path}')
-
-        cache_path = self._stats_cache_path(dataset_path)
-        if cache_path.exists():
-            with open(cache_path, 'r', encoding='utf-8') as handle:
-                return json.load(handle)
-
-        stats = compute_lerobot_normalization_stats_from_minmax(stats_path)
-        atomic_write_json(cache_path, stats)
-        return stats
 
     def _load_metadata(self):
-        self.tasks: Dict[str, Dict[str, Dict[int, str]]] = {}
+     
+        self.episodes = []
+        self.tasks = {}
+        self.normalization_type = self.config.get("normalization_type", NormalizationType.BOUNDS.value)
+        self.dataset_stats_map = {}
+
         for arm_name, arm_config in self.config['data_groups'].items():
-            norm_arm_list = []
+            print(f"  -- Processing arm group: '{arm_name}'")
+
+            self.dataset_stats_map[arm_name] = {} 
             self.tasks[arm_name] = {}
             for dataset_name, dataset_config in arm_config.items():
-                dataset_path = Path(dataset_config['path']).expanduser().resolve()
-                tasks_path = dataset_path / 'meta' / 'tasks.jsonl'
-                if not tasks_path.exists():
-                    raise FileNotFoundError(f'tasks file not found: {tasks_path}')
-                dataset_tasks = pd.read_json(tasks_path, lines=True).to_dict('records')
-                task_index_to_task = {
-                    task_obj['task_index']: task_obj['task']
-                    for task_obj in dataset_tasks
-                    if 'task_index' in task_obj and 'task' in task_obj
-                }
-                self.tasks[arm_name][dataset_name] = task_index_to_task
-                norm_arm_list.append(self._load_or_compute_stats(dataset_path))
-            self.arm2stats_dict[arm_name] = merge_lerobot_stats(norm_arm_list)
+                print(f"    -- Processing dataset: '{dataset_name}'")
+                print(f"    -- Dataset config: {dataset_config}")
+                dataset_tasks = []
+                path_str = dataset_config['path']
+                dataset_path = Path(path_str)
+                tasks_path = dataset_path / "meta" / "tasks.jsonl"
+                if tasks_path.exists():
+                    dataset_tasks = pd.read_json(tasks_path, lines=True).to_dict("records")
+                    task_index_to_task = {
+                        task_obj["task_index"]: task_obj["task"]
+                        for task_obj in dataset_tasks
+                        if "task_index" in task_obj and "task" in task_obj
+                    }
+                    self.tasks[arm_name][dataset_name] = task_index_to_task
+                else:
+                    raise FileNotFoundError(f"tasks file not found: {tasks_path}")
+                
+                episodes_path = dataset_path / "meta" / "episodes.jsonl"
+                if episodes_path.exists():
+                    self.episodes += pd.read_json(episodes_path, lines=True).to_dict("records")
+
+     
+                stats_path = dataset_path / "meta" / "episodes_stats.jsonl"
+                stats_path_after_compute = dataset_path / "meta" / "stats.json"
+                use_delta_action = dataset_config.get('use_delta_action', False)
+                if use_delta_action:
+                    stat_relative_path = dataset_path / "meta" / "episodes_stats_action_relative.jsonl"
+                else:
+                    stat_relative_path = None
+                if stats_path_after_compute.exists():
+                    print(f"already have stats file: {stats_path_after_compute}")
+                    with open(stats_path_after_compute, "r") as f:
+                        stats = json.load(f)
+                    self.dataset_stats_map[arm_name][dataset_name] = stats
+                elif stats_path.exists():
+                    stats = compute_lerobot_normalization_stats_from_minmax(stats_path, stat_relative_path)
+                   
+                    with open(stats_path_after_compute, "w") as f:
+                        json.dump(stats, f, indent=4)
+               
+                    print(f"computed stats and saved to: {stats_path_after_compute}")
+                    self.dataset_stats_map[arm_name][dataset_name] = stats
+                else:
+                    raise FileNotFoundError(f"normalization stats file not found: {stats_path}")
+            
+        self.arm2stats_dict = self.dataset_stats_map
+
 
     def _load_trajectories(self):
-        if self.episode_cache_mode == 'index':
-            self._load_trajectories_index()
-            return
-        if self.episode_cache_mode == 'pkl':
-            self._load_trajectories_pkl()
-            return
-        raise ValueError(f'Unknown episode_cache_mode: {self.episode_cache_mode}')
 
-    def _load_trajectories_pkl(self):
+        manifest_dir = Path(".") / "dataset" / "manifests"
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        manifest_filename = self.config.get("datasets_manifest", "datasets_manifest.pkl")
+        manifest_path = manifest_dir / manifest_filename
+
+        if manifest_path.exists():
+            logging.info(f"Loading dataset manifest directly from {manifest_path}...")
+            with open(manifest_path, 'rb') as f:
+                self.data = pickle.load(f)
+            # Legacy manifests store per-sample pickle file paths (fragmented).
+            # Rebuild once to switch to shard-index refs.
+            if self.data and isinstance(self.data[0], dict) and "shard_path" in self.data[0]:
+                logging.info(f"Loaded {len(self.data)} episodes from manifest.")
+                return
+            if self.data and isinstance(self.data[0], str):
+                logging.info("Legacy manifest detected, rebuilding shard-index cache to reduce file fragmentation.")
+                self.data = []
+            else:
+                logging.info(f"Loaded {len(self.data)} episodes from manifest.")
+                return
+        
+        logging.info("Manifest not found. Scanning parquet files (Main Process Only)...")
         parquet_process_units = []
-        worker_errors: List[str] = []
         for arm_name, arm_config in self.config['data_groups'].items():
             for dataset_name, dataset_config in arm_config.items():
-                dataset_path = Path(dataset_config.get('path')).expanduser().resolve()
-                if not dataset_path.exists():
-                    raise FileNotFoundError(f'Dataset path not found: {dataset_path}')
-                parquet_files = sorted(dataset_path.glob('data/*/*.parquet'))
-                cache_key = _build_cache_key(dataset_path, self.action_horizon, self.max_samples_per_file)
-                dataset_cache_dir = self.cache_root / 'episodes' / cache_key
+                dataset_path = dataset_config.get('path', None)
+                if dataset_path is None:
+                    raise ValueError(f"Dataset path for '{arm_name}-{dataset_name}' is not configured, please check the config")
+                dataset_path = Path(dataset_path)
+                parquet_files = list(dataset_path.glob("data/*/*.parquet"))
+                
                 task_mapping = self.tasks[arm_name][dataset_name]
+                
                 for parquet_path in parquet_files:
                     parquet_process_units.append((
-                        parquet_path,
-                        arm_name,
-                        dataset_name,
-                        dataset_config,
+                        parquet_path, 
+                        arm_name, 
+                        dataset_name, 
+                        dataset_config, 
                         dataset_path,
-                        task_mapping,
+                        task_mapping,  
                         self.action_horizon,
                         self.max_samples_per_file,
-                        dataset_cache_dir,
+                        self.cache_dir  
                     ))
 
-        if not parquet_process_units:
-            raise ValueError('No parquet files found for configured datasets')
+       
+        print(f"total {len(parquet_process_units)} parquet files to process")
+        
+   
+        num_processes = min(16, len(parquet_process_units))
 
-        num_processes = self.num_cache_workers or min(max(mp.cpu_count() // 2, 1), len(parquet_process_units), 8)
-        total_episodes = 0
+        print(f"Using {num_processes} processes for concurrent processing")
+        
+ 
         with mp.Pool(processes=num_processes) as pool:
-            with tqdm(total=len(parquet_process_units), desc='Processing parquet files to cache') as progress:
+            
+            total_episodes = 0
+            with tqdm(total=len(parquet_process_units), desc="Processing Parquet files to cache") as pbar:
                 for episode_files, error in pool.imap_unordered(_process_parquet_file_worker, parquet_process_units):
                     if error:
-                        logger.error(error)
-                        if len(worker_errors) < 5:
-                            worker_errors.append(error)
+                        logging.error(error)
                     else:
-                        self.data.extend(episode_files)
+                        self.data.extend(episode_files)  
                         total_episodes += len(episode_files)
-                    progress.set_postfix({'episodes': total_episodes})
-                    progress.update(1)
+                    
+                    pbar.set_postfix({
+                        'episodes_this_file': len(episode_files),
+                        'total_episodes': total_episodes
+                    })
+                    pbar.update(1)
+        
+        logging.info(f"Saving manifest to {manifest_path}")
+        with open(manifest_path, 'wb') as f:
+            pickle.dump(self.data, f)
+            
+        if not manifest_path.exists():
+            raise RuntimeError("Manifest file was not generated! Check Main Process logs.")
+        
+        with open(manifest_path, 'rb') as f:
+            self.data = pickle.load(f)
+        
+        print(f"Data processing completed, total {len(self.data)} files generated")
 
-        if not self.data:
-            error_suffix = ''
-            if worker_errors:
-                error_suffix = ' First worker errors: ' + ' | '.join(worker_errors)
-            raise ValueError('Dataset cache build produced zero episodes.' + error_suffix)
-        logger.info('Prepared %s cached episodes under %s', len(self.data), self.cache_root)
 
-    def _build_index_episode(
-        self,
-        sub_df: pd.DataFrame,
-        arm_name: str,
-        dataset_name: str,
-        task_mapping: Dict[int, str],
-        video_paths: Dict[str, str],
-    ) -> Dict[str, Any]:
-        task_index = sub_df.iloc[0].get('task_index')
-        prompt = task_mapping.get(task_index, '') if task_index is not None else ''
-        return {
-            'arm_key': arm_name,
-            'dataset_key': dataset_name,
-            'prompt': prompt,
-            'state': sub_df.iloc[0].get('observation.state'),
-            'action': [row['action'] for _, row in sub_df.iterrows()],
-            'video_paths': video_paths,
-            'timestamp': sub_df.iloc[0].get('timestamp'),
-        }
+    def _pad_tensor(
+        self, 
+        source_tensor: torch.Tensor, 
+        max_dim: int
+    ) -> (torch.Tensor, torch.Tensor):
 
-    def _load_trajectories_index(self):
-        total_episodes = 0
-        for arm_name, arm_config in self.config['data_groups'].items():
-            for dataset_name, dataset_config in arm_config.items():
-                dataset_path = Path(dataset_config.get('path')).expanduser().resolve()
-                if not dataset_path.exists():
-                    raise FileNotFoundError(f'Dataset path not found: {dataset_path}')
-                parquet_files = sorted(dataset_path.glob('data/*/*.parquet'))
-                if not parquet_files:
-                    continue
-                task_mapping = self.tasks[arm_name][dataset_name]
-                view_map = dataset_config.get('view_map') or _default_view_map()
-                for parquet_path in tqdm(parquet_files, desc=f'Indexing trajectories for {dataset_name}'):
-                    df = pd.read_parquet(parquet_path)
-                    last_row = df.iloc[-1:]
-                    padding_rows = pd.concat([last_row] * self.action_horizon, ignore_index=True)
-                    df = pd.concat([df, padding_rows], ignore_index=True)
-                    if self.max_samples_per_file is not None:
-                        df = df.head(self.max_samples_per_file)
+        source_dim = source_tensor.shape[-1]
+        
+        if source_tensor.dim() > 1:
+            padded_shape = (*source_tensor.shape[:-1], max_dim)
+        else:
+            padded_shape = (max_dim,)
 
-                    base_video_path = dataset_path / 'videos' / parquet_path.parent.name
-                    video_paths = {}
-                    for view_key, view_folder in view_map.items():
-                        full_path = base_video_path / view_folder / f'{parquet_path.stem}.mp4'
-                        if full_path.exists():
-                            video_paths[view_key] = str(full_path)
+        padded_tensor = torch.zeros(padded_shape, dtype=source_tensor.dtype, device=source_tensor.device)
+        mask = torch.zeros(padded_shape, dtype=torch.bool, device=source_tensor.device)
 
-                    for index in range(len(df) - self.action_horizon + 1):
-                        sub_df = df.iloc[index:index + self.action_horizon]
-                        episode = self._build_index_episode(
-                            sub_df=sub_df,
-                            arm_name=arm_name,
-                            dataset_name=dataset_name,
-                            task_mapping=task_mapping,
-                            video_paths=video_paths,
-                        )
-                        self.data.append(episode)
-                        total_episodes += 1
+        data_slice = (..., slice(0, source_dim))
+        
+        padded_tensor[data_slice] = source_tensor
+        mask[data_slice] = True
+            
+        return padded_tensor, mask
 
-        if not self.data:
-            raise ValueError('Dataset index build produced zero episodes.')
-        logger.info('Prepared %s indexed episodes in memory', total_episodes)
 
-    def _load_video_frame(self, video_paths: Dict[str, str], timestamp: float) -> List[Image.Image]:
-        if not video_paths:
-            raise ValueError('video_paths is empty for sample')
-
+    def _load_video_frame(self, video_paths: dict, timestamp: float) -> List[Image.Image]:
+    
         frames = []
-        for _, path in sorted(video_paths.items()):
-            path_obj = Path(path)
-            if not path_obj.exists():
-                raise FileNotFoundError(f'video file not found: {path_obj}')
-
-            if self.video_backend == 'decord':
+        for view, path in video_paths.items():
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"video file not found: {path}")
+            
+            if self.video_backend == "decord":
                 import decord
 
-                ctx_name = self.video_backend_kwargs.get('ctx', 'cpu')
-                ctx = decord.cpu(0) if ctx_name == 'cpu' else decord.gpu(0)
-                reader = decord.VideoReader(str(path_obj), ctx=ctx)
-                fps = reader.get_avg_fps()
-                if fps is None or np.isnan(fps):
-                    raise ValueError(f'Unable to read FPS from {path_obj}')
-                frame_idx = min(int(timestamp * fps), len(reader) - 1)
-                frame = reader[frame_idx].asnumpy()
-                frames.append(Image.fromarray(frame))
-                continue
+                try:
+                    ctx = self.video_backend_kwargs.get("ctx", "cpu")
+                    if ctx == "cpu":
+                        ctx = decord.cpu(0)
+                    elif ctx == "gpu":
+                        ctx = decord.gpu(0)
+                    logging.info(f"Using video backend {self.video_backend}, context: {ctx}")
+                    vr = decord.VideoReader(path, ctx=ctx)
+                    logging.info(f"Successfully opened video file: {path}")
+                    fps = vr.get_avg_fps()
+                    logging.info(f"Video {path} FPS: {fps}")
+                    if fps is None or np.isnan(fps):
+                        raise ValueError(f"Unable to read FPS, video may be corrupted: {path}")
 
-            if self.video_backend == 'av':
+                    frame_idx = int(timestamp * fps)
+                    logging.info(f"Reading video {path} frame index: {frame_idx} (timestamp: {timestamp}, fps: {fps})")
+                    if frame_idx >= len(vr):
+                        logging.info(f"the requested frame index exceeds video length: frame_idx={frame_idx}, len={len(vr)}. Using last frame instead.")
+                        
+                        frame_idx = len(vr) - 1
+
+                    frame = vr[frame_idx].asnumpy()
+                    frames.append(Image.fromarray(frame))
+                    logging.info(f"Successfully read video frame: {path}, frame index: {frame_idx}")
+
+                except Exception as e:
+                    logging.info(f"Failed to read video file: {path}")
+                    logging.info(f"Error message: {str(e)}")
+                    raise
+
+            elif self.video_backend == "av":
                 import av
+                try:
+                    with av.open(path) as container:
+                        for frame in container.decode(video=0):
+                            if frame.time >= timestamp:
+                                frames.append(Image.fromarray(frame.to_ndarray(format='rgb24')))
+                                break
 
-                with av.open(str(path_obj)) as container:
-                    selected_frame = None
-                    last_frame = None
-                    for frame in container.decode(video=0):
-                        last_frame = frame
-                        if frame.time is not None and frame.time >= timestamp:
-                            selected_frame = frame
-                            break
-                    if selected_frame is None:
-                        # Some videos end with timestamp rounding drift where the final
-                        # parquet timestamp is slightly larger than the last decodable
-                        # frame time. In that case, use the last available frame.
-                        if last_frame is None:
-                            raise ValueError(f'No frame found at timestamp {timestamp} for {path_obj}')
-                        selected_frame = last_frame
-                    frames.append(Image.fromarray(selected_frame.to_ndarray(format='rgb24')))
-                continue
-
-            raise NotImplementedError(f'Video backend {self.video_backend} not implemented')
+                except Exception as e:
+                    print(f"Failed to read video file: {path}")
+                    print(f"Error message: {str(e)}")
+                    raise
+            else:
+                raise NotImplementedError(f"Video backend {self.video_backend} not implemented")
+        
         return frames
 
     def __len__(self):
         return len(self.data)
 
-    def _load_cached_episode(self, idx: int) -> Dict[str, Any]:
-        episode_ref = self.data[idx]
-        if isinstance(episode_ref, dict):
-            return episode_ref
-
-        cache_filepath = Path(episode_ref)
-        try:
-            with open(cache_filepath, 'rb') as handle:
-                item = pickle.load(handle)
-        except Exception as exc:
-            raise RuntimeError(f'Failed to load cache file {cache_filepath}: {exc}') from exc
-        if not isinstance(item, dict):
-            raise TypeError(f'Invalid episode cache type at {cache_filepath}: expected dict, got {type(item)!r}')
-        item['_cache_filepath'] = str(cache_filepath)
-        return item
-
-    def _load_raw_item(self, idx: int) -> Dict[str, Any]:
-        item = self._load_cached_episode(idx)
-        cache_filepath = Path(item.get('_cache_filepath', f'<memory:{idx}>'))
-
-        arm_key = item.get('arm_key')
-        dataset_key = item.get('dataset_key')
-        if arm_key is None or dataset_key is None:
-            raise ValueError(f'missing arm_key/dataset_key in {cache_filepath}')
-
-        frames = self._load_video_frame(item.get('video_paths', {}), item.get('timestamp'))
-        state = item.get('state')
-        action = item.get('action')
-        if state is None:
-            raise ValueError(f'missing observation.state in {cache_filepath}')
-        if action is None:
-            raise ValueError(f'missing action in {cache_filepath}')
-        if not isinstance(action, list) or len(action) == 0:
-            raise ValueError(f'invalid action sequence in {cache_filepath}: expected non-empty list')
-
-        return {
-            'arm_key': arm_key,
-            'dataset_key': dataset_key,
-            'prompt': item.get('prompt') or '',
-            'state': state,
-            'action': action,
-            'frames': frames,
-            'cache_filepath': str(cache_filepath),
-        }
-
-    def _build_training_item(self, raw_item: Dict[str, Any]) -> Dict[str, Any]:
-        arm_key = raw_item['arm_key']
-        dataset_key = raw_item['dataset_key']
-        cache_filepath = raw_item.get('cache_filepath', '<unknown>')
-        embodiment_id = self.arm_to_embodiment_id[arm_key]
-        frames = raw_item['frames']
-        transform = self._choose_image_transform()
-        images = [transform(img) for img in frames]
-
-        if len(images) > self.max_views:
-            raise ValueError(f'Number of views {len(images)} exceeds max_views {self.max_views}')
-
-        image_mask = torch.zeros(self.max_views, dtype=torch.bool)
-        image_mask[:len(images)] = True
-        while len(images) < self.max_views:
-            dummy_image = torch.zeros(3, self.image_size, self.image_size) if not images else torch.zeros_like(images[0])
-            images.append(dummy_image)
-        images = torch.stack(images)
-
-        try:
-            norm_stats = self.arm2stats_dict[arm_key]
-        except KeyError as exc:
-            raise KeyError(f'Normalization stats not found for arm_key={arm_key} dataset_key={dataset_key}') from exc
-
-        state = torch.tensor(raw_item['state'], dtype=torch.float32)
-        state_min = torch.tensor(norm_stats['observation.state']['min'], dtype=torch.float32)
-        state_max = torch.tensor(norm_stats['observation.state']['max'], dtype=torch.float32)
-        state = normalize_minmax(state, state_min, state_max)
-        state_padded, state_mask = pad_tensor(state, self.max_state_dim)
-
-        action = torch.from_numpy(np.stack(raw_item['action'])).float()
-        action_min = torch.tensor(norm_stats['action']['min'], dtype=torch.float32)
-        action_max = torch.tensor(norm_stats['action']['max'], dtype=torch.float32)
-        action = normalize_minmax(action, action_min.unsqueeze(0), action_max.unsqueeze(0))
-        action_padded, action_mask = pad_tensor(action, self.max_action_dim)
-
-        prompt = raw_item['prompt'] or ''
-        return {
-            'images': images,
-            'image_mask': image_mask,
-            'prompt': prompt,
-            'state': state_padded.to(dtype=torch.bfloat16),
-            'state_mask': state_mask,
-            'action': action_padded.to(dtype=torch.bfloat16),
-            'action_mask': action_mask,
-            'embodiment_id': torch.tensor(embodiment_id, dtype=torch.long),
-            'dataset_key': dataset_key,
-            'cache_filepath': cache_filepath,
-        }
+    def _load_cached_item(self, cache_ref):
+        if isinstance(cache_ref, dict) and "shard_path" in cache_ref:
+            shard_path = cache_ref["shard_path"]
+            offset = int(cache_ref["offset"])
+            size = int(cache_ref["size"])
+            with open(shard_path, "rb") as f:
+                f.seek(offset)
+                payload = f.read(size)
+            return pickle.loads(payload)
+        with open(cache_ref, "rb") as f:
+            return pickle.load(f)
 
     def __getitem__(self, idx):
-        raw_item = self._load_raw_item(idx)
-        return self._build_training_item(raw_item)
+
+        cache_ref = self.data[idx]
+        
+        try:
+            item = self._load_cached_item(cache_ref)
+        except Exception as e:
+            logging.info(f"cannot load cache item {cache_ref}: {str(e)}")
+            
+            return self[random.randint(0, len(self.data)-1)]
+ 
+        
+        arm_key = item["arm_key"]
+        dataset_key = item["dataset_key"]
+        embodiment_id = self.arm_to_embodiment_id[arm_key]
+
+ 
+        try:
+            frames = self._load_video_frame(item["video_paths"], item["timestamp"])
+        except Exception as e:
+      
+            logging.info(f"skipping sample that cannot decode video {self.data[idx]}: {e}")
+            return self[random.randint(0, len(self.data)-1)]  
+
+        images = frames
+
+
+        if self.use_augmentation:
+           
+            images = [
+                self.aug_transform(img) if random.random() < 0.5 else self.basic_transform(img)
+                for img in images
+            ]
+        else:
+         
+            images = [self.basic_transform(img) for img in images]
+
+ 
+        num_real_views = len(images)
+        image_mask = torch.zeros(self.max_views, dtype=torch.bool)
+        image_mask[:num_real_views] = True 
+
+
+        while len(images) < self.max_views:
+           
+            if len(images) == 0:
+                dummy_image = torch.zeros(3, 448, 448)
+                logging.info("Warning: Image list is empty, using zero tensor for padding")
+            else:
+                dummy_image = torch.zeros_like(images[0]) 
+            images.append(dummy_image)
+
+        images = torch.stack(images)
+
+
+        if item["state"] is None:
+            raise ValueError("missing observation.state, please check data integrity")
+        
+    
+
+        try:
+            norm_stats = self.arm2stats_dict[arm_key][dataset_key]
+        except KeyError:
+        
+            raise KeyError(f"Normalization stats not found for arm_key={arm_key} and dataset_key={dataset_key}")
+
+        
+
+        state = torch.tensor(item["state"], dtype=torch.float32)
+        state = self._normalize_tensor(
+            tensor=state,
+            stats_dict=norm_stats["observation.state"],
+            stats_name="observation.state",
+            normalization_type=self.normalization_type,
+            apply_zero_mask=False,
+        )
+
+        state_padded, state_mask = self._pad_tensor(
+            state, self.max_state_dim
+        )
+
+
+        if item["action"] is None:
+            raise ValueError("missing action, please check data integrity")
+
+  
+        action = torch.from_numpy(np.stack(item["action"])).float()
+        action = self._normalize_tensor(
+            tensor=action,
+            stats_dict=norm_stats["action"],
+            stats_name="action",
+            normalization_type=self.normalization_type,
+            apply_zero_mask=True,
+        )
+
+        action_padded, action_mask = self._pad_tensor(
+            action, self.max_action_dim
+        )
+
+        prompt = item["prompt"] if item["prompt"] is not None else ""
+        
+        return {
+            "images": images,
+            "image_mask": image_mask,
+            "prompt": prompt,
+            "state": state_padded.to(dtype=torch.bfloat16),
+            "state_mask": state_mask,
+            "action": action_padded.to(dtype=torch.bfloat16),
+            "action_mask": action_mask,
+            "embodiment_id": torch.tensor(embodiment_id, dtype=torch.long)
+        }
+
+    def _normalize_tensor(self, tensor, stats_dict, stats_name, normalization_type, apply_zero_mask=False):
+        """Normalize tensor according to stats and requested normalization type."""
+        eps = 1e-8
+        device = tensor.device
+        input_dim = tensor.shape[-1]
+
+        def _stat_tensor(key):
+            values = stats_dict.get(key)
+            if values is None:
+                return None
+            stat_t = torch.tensor(values, dtype=torch.float32, device=device)
+            
+            if stat_t.shape[-1] > input_dim:
+                stat_t = stat_t[..., :input_dim]
+            elif stat_t.shape[-1] < input_dim:
+                raise ValueError(
+                    f"Stats dimension ({stat_t.shape[-1]}) is smaller than "
+                    f"tensor dimension ({input_dim}) for {stats_name}.{key}"
+                )
+            
+            return stat_t
+
+        if normalization_type == NormalizationType.NORMAL:
+            mean = _stat_tensor("mean")
+            std = _stat_tensor("std")
+            if mean is None or std is None:
+                raise ValueError(
+                    f"Missing mean/std stats for {stats_name}; please regenerate stats.json with these metrics."
+                )
+            return (tensor - mean) / (std + eps)
+
+        if normalization_type == NormalizationType.BOUNDS:
+            low = _stat_tensor("min")
+            high = _stat_tensor("max")
+            if low is None or high is None:
+                raise ValueError(f"Missing min/max stats for {stats_name}; cannot apply bounds normalization.")
+        elif normalization_type == NormalizationType.BOUNDS_Q99:
+            low = _stat_tensor("q01")
+            high = _stat_tensor("q99")
+            if low is None or high is None:
+                logging.warning(
+                    "Missing q01/q99 for %s, falling back to min/max bounds normalization.",
+                    stats_name,
+                )
+                low = _stat_tensor("min")
+                high = _stat_tensor("max")
+            if low is None or high is None:
+                raise ValueError(
+                    f"Missing q01/q99 (or min/max fallback) for {stats_name}; cannot apply bounds_q99 normalization."
+                )
+        else:
+            raise ValueError(f"Unsupported normalization type: {normalization_type}")
+
+        diff = high - low
+        normalized = 2 * (tensor - low) / (diff + eps) - 1
+        normalized = torch.clamp(normalized, -1.0, 1.0)
+
+        if apply_zero_mask:
+            zeros_mask = diff.abs() < eps
+            while zeros_mask.dim() < normalized.dim():
+                zeros_mask = zeros_mask.unsqueeze(0)
+            normalized = torch.where(zeros_mask, torch.zeros_like(normalized), normalized)
+
+        return normalized

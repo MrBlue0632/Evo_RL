@@ -17,14 +17,16 @@ import torch.nn as nn
 from accelerate import Accelerator, DistributedType
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
+from torch.utils.data import DataLoader
 from tqdm import tqdm
+import yaml
 
 CURRENT_DIR = os.path.dirname(__file__)
 PACKAGE_ROOT = os.path.abspath(os.path.join(CURRENT_DIR, ".."))
 if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
 
-from dataset import build_dataloader, build_dataset
+from dataset.lerobot_dataset_pretrain_mp import LeRobotDataset
 from model import build_model, merge_normalized_model_config
 
 accelerator = Accelerator()
@@ -133,6 +135,84 @@ def inspect_named_submodules(module_dict: dict, verbose: bool = True):
     logging.info("ALL TRAINABLE : %.2fM", trainable_all / 1e6)
     logging.info("ALL FROZEN    : %.2fM", (total_all - trainable_all) / 1e6)
     logging.info("=" * 70)
+
+
+def custom_collate_fn(batch):
+    prompts = [item["prompt"] for item in batch]
+    images = [item["images"] for item in batch]
+    states = torch.stack([item["state"] for item in batch], dim=0)
+    actions = torch.stack([item["action"] for item in batch], dim=0)
+    action_mask = torch.stack([item["action_mask"] for item in batch], dim=0)
+    image_masks = torch.stack([item["image_mask"] for item in batch], dim=0)
+    state_mask = torch.stack([item["state_mask"] for item in batch], dim=0)
+    embodiment_ids = torch.stack([item["embodiment_id"] for item in batch], dim=0)
+    dataset_keys = [item.get("dataset_key") for item in batch if "dataset_key" in item]
+
+    collated = {
+        "prompts": prompts,
+        "images": images,
+        "states": states,
+        "actions": actions,
+        "action_mask": action_mask,
+        "state_mask": state_mask,
+        "image_masks": image_masks,
+        "embodiment_ids": embodiment_ids,
+    }
+    if dataset_keys:
+        collated["dataset_keys"] = dataset_keys
+    return collated
+
+
+def prepare_dataset(config: dict):
+    dataset_type = config.get("dataset_type", "lerobot")
+    if dataset_type != "lerobot":
+        raise ValueError(f"Unknown dataset_type: {dataset_type}")
+
+    dataset_config_path = config.get("dataset_config_path")
+    if not dataset_config_path:
+        raise ValueError("dataset_config_path is required")
+    with open(dataset_config_path, "r", encoding="utf-8") as f:
+        dataset_config = yaml.safe_load(f)
+
+    dataset = LeRobotDataset(
+        config=dataset_config,
+        image_size=int(config.get("image_size", 448)),
+        max_samples_per_file=config.get("max_samples_per_file"),
+        action_horizon=int(config.get("horizon", 50)),
+        binarize_gripper=bool(config.get("binarize_gripper", False)),
+        cache_dir=config.get("cache_dir"),
+        use_augmentation=bool(config.get("use_augmentation", False)),
+    )
+    if accelerator.is_main_process:
+        logging.info("Loaded %s samples (%s)", len(dataset), dataset_type)
+    return dataset
+
+
+def prepare_dataloader(dataset, config: dict):
+    batch_size = int(config.get("batch_size", 16))
+    num_workers = int(config.get("num_workers", 4))
+    pin_memory = bool(config.get("pin_memory", True))
+    persistent_workers = bool(config.get("persistent_workers", False))
+    prefetch_factor = config.get("prefetch_factor", 4)
+
+    loader_kwargs = {}
+    if num_workers > 0 and prefetch_factor is not None:
+        loader_kwargs["prefetch_factor"] = int(prefetch_factor)
+
+    dataloader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        persistent_workers=persistent_workers and num_workers > 0,
+        drop_last=True,
+        collate_fn=custom_collate_fn,
+        **loader_kwargs,
+    )
+    if accelerator.is_main_process:
+        logging.info("Initialized dataloader with batch size %s", batch_size)
+    return dataloader
 
 
 def get_lr_lambda(warmup_steps, total_steps, resume_step=0):
@@ -486,8 +566,8 @@ def train(config):
     if get_with_warning(config, "debug", False):
         torch.autograd.set_detect_anomaly(True)
 
-    dataset = build_dataset(config)
-    dataloader = build_dataloader(dataset, config)
+    dataset = prepare_dataset(config)
+    dataloader = prepare_dataloader(dataset, config)
     model = build_model(config)
     model.train()
     model.set_finetune_flags()
@@ -848,9 +928,11 @@ if __name__ == "__main__":
     parser.add_argument("--no_use_cached_dataset", dest="use_cached_dataset", action="store_false")
     parser.set_defaults(use_cached_dataset=True)
     parser.add_argument("--cache_dir", type=str, default=None)
-    parser.add_argument("--cache_format", type=str, default="indexed_v2", choices=["indexed_v2", "legacy"])
+    parser.add_argument("--cache_format", type=str, default="legacy", choices=["legacy"])
     parser.add_argument("--cache_shard_size_mb", type=int, default=512)
     parser.add_argument("--cache_image_codec", type=str, default="jpeg", choices=["png", "jpeg"])
+    parser.add_argument("--cache_export_workers", type=int, default=None)
+    parser.add_argument("--cache_export_chunksize", type=int, default=16)
     parser.add_argument("--dataset_num_workers", type=int, default=None)
     parser.add_argument(
         "--auto_export_cached_dataset",

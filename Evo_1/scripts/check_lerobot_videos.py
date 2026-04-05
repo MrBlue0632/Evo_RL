@@ -5,12 +5,63 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-CURRENT_DIR = Path(__file__).resolve().parent
-DATASET_DIR = CURRENT_DIR.parent / "dataset"
-if str(DATASET_DIR) not in sys.path:
-    sys.path.insert(0, str(DATASET_DIR))
 
-from preflight import infer_dataset_dims, iter_dataset_videos, resolve_dataset_path, validate_video_files
+def resolve_dataset_path(dataset_dir: str) -> Path:
+    path = Path(dataset_dir).expanduser().resolve()
+    if not path.exists():
+        raise FileNotFoundError(f"Dataset path not found: {path}")
+    return path
+
+
+def iter_dataset_videos(dataset_path: Path):
+    videos_root = dataset_path / "videos"
+    if not videos_root.exists():
+        raise FileNotFoundError(f"Videos directory not found: {videos_root}")
+    return sorted(videos_root.rglob("*.mp4"))
+
+
+def infer_dataset_dims(dataset_dir: str):
+    dataset_path = resolve_dataset_path(dataset_dir)
+    stats_json = dataset_path / "meta" / "stats.json"
+    if stats_json.exists():
+        with open(stats_json, "r", encoding="utf-8") as handle:
+            stats = json.load(handle)
+    else:
+        stats_jsonl = dataset_path / "meta" / "episodes_stats.jsonl"
+        if not stats_jsonl.exists():
+            raise FileNotFoundError(f"stats.json / episodes_stats.jsonl not found under {dataset_path / 'meta'}")
+        with open(stats_jsonl, "r", encoding="utf-8") as handle:
+            first_line = handle.readline().strip()
+        if not first_line:
+            raise ValueError(f"Stats file is empty: {stats_jsonl}")
+        payload = json.loads(first_line)
+        stats = payload.get("stats", payload)
+    state_dim = len(stats["observation.state"]["min"])
+    action_dim = len(stats["action"]["min"])
+    return state_dim, action_dim
+
+
+def validate_video_files(video_paths, fail_fast: bool = False, max_invalid=None):
+    try:
+        import av
+    except ModuleNotFoundError as exc:
+        raise ModuleNotFoundError(
+            "PyAV is required for video validation. Install the training environment and retry."
+        ) from exc
+
+    invalid_files = []
+    for path in video_paths:
+        try:
+            with av.open(str(path)) as container:
+                iterator = container.decode(video=0)
+                next(iterator, None)
+        except Exception as exc:
+            invalid_files.append({"path": str(path), "error": str(exc)})
+            if fail_fast:
+                break
+            if max_invalid is not None and len(invalid_files) >= max_invalid:
+                break
+    return invalid_files
 
 
 def parse_args():
