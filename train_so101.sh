@@ -23,14 +23,16 @@ MODE="${1:-all}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$SCRIPT_DIR/Evo_1"
-DATASET_TEMPLATE_CONFIG="${REPO_DIR}/dataset/config_so101_put_yellow_on_green.yaml"
+DATASET_TEMPLATE_CONFIG="${REPO_DIR}/dataset/so101.yaml"
 
 if [[ -z "${DATASET_BASE:-}" ]]; then
   for candidate in \
     "$SCRIPT_DIR/Dataset/put_yellow_on_green_lerobotv21" \
     "$SCRIPT_DIR/datasets/put_yellow_on_green_lerobotv21" \
     "$SCRIPT_DIR/data/put_yellow_on_green_lerobotv21" \
+    "$HOME/Projects/Dataset/put_yellow_on_green_lerobotv21" \
     "$HOME/Projects/Evo/Dataset/put_yellow_on_green_lerobotv21" \
+    "/home/zyl5090/Projects/Dataset/put_yellow_on_green_lerobotv21" \
     "/home/mrblue/Projects/Evo/Dataset/put_yellow_on_green_lerobotv21"
   do
     if [[ -d "$candidate" ]]; then
@@ -91,97 +93,18 @@ export REPO_DIR
 export DATASET_DIR="${DATASET_BASE}/s0"
 export DATASET_CONFIG="$GENERATED_DATASET_CONFIG"
 
-# --- Run directories ---
+# --- Unified training defaults ---
 export RUN_ROOT="${RUN_ROOT:-$SCRIPT_DIR/runs/so101_put_yellow_on_green}"
-export CACHE_DIR="${CACHE_DIR:-$RUN_ROOT/cache}"
-export CKPT_ROOT="${CKPT_ROOT:-$RUN_ROOT/checkpoints}"
 export RUN_NAME="${RUN_NAME:-so101_put_yellow_stage1}"
 export STAGE2_RUN_NAME="${STAGE2_RUN_NAME:-so101_put_yellow_stage2}"
-
-# --- Hardware ---
-export NUM_PROCESSES="${NUM_PROCESSES:-1}"
-export NUM_MACHINES="${NUM_MACHINES:-1}"
-export MACHINE_RANK="${MACHINE_RANK:-0}"
-export MAIN_PROCESS_IP="${MAIN_PROCESS_IP:-}"
-export MAIN_PROCESS_PORT="${MAIN_PROCESS_PORT:-}"
-export SAME_NETWORK="${SAME_NETWORK:-1}"
-export RDZV_BACKEND="${RDZV_BACKEND:-}"
-export RDZV_CONF="${RDZV_CONF:-}"
-export NUM_CPU_THREADS_PER_PROCESS="${NUM_CPU_THREADS_PER_PROCESS:-}"
-export ENABLE_CPU_AFFINITY="${ENABLE_CPU_AFFINITY:-0}"
-export TRAIN_PYTHON="${TRAIN_PYTHON:-python3}"
-if [[ -z "${USE_DEEPSPEED:-}" ]]; then
-  if python3 -c "import deepspeed" >/dev/null 2>&1; then
-    export USE_DEEPSPEED=1
-  else
-    export USE_DEEPSPEED=0
-  fi
-fi
-export DEEPSPEED_PRESET="${DEEPSPEED_PRESET:-zero2}"
-export DS_CONFIG="${DS_CONFIG:-$REPO_DIR/ds_config.json}"
+export STAGE2_BATCH_SIZE="${STAGE2_BATCH_SIZE:-2}"
+export STAGE2_STEPS="${STAGE2_STEPS:-20000}"
+export STAGE2_GRAD_ACCUM_STEPS="${STAGE2_GRAD_ACCUM_STEPS:-4}"
+source "$REPO_DIR/scripts/trainconfig.sh"
 
 # --- SO101 dimensions (6-DOF) ---
 export STATE_DIM=6
 export PER_ACTION_DIM=6
-
-# --- Training hyperparameters ---
-# Stage 1: action head only, larger batch fits in memory
-export BATCH_SIZE="${BATCH_SIZE:-16}"
-export STAGE1_STEPS="${STAGE1_STEPS:-5000}"
-export GRAD_ACCUM_STEPS="${GRAD_ACCUM_STEPS:-1}"
-
-# Stage 2: VLM unfrozen, needs smaller batch + grad accumulation
-export STAGE2_BATCH_SIZE="${STAGE2_BATCH_SIZE:-2}"
-export STAGE2_STEPS="${STAGE2_STEPS:-20000}"
-export STAGE2_GRAD_ACCUM_STEPS="${STAGE2_GRAD_ACCUM_STEPS:-4}"
-export STAGE2_INIT_FROM_SCRATCH="${STAGE2_INIT_FROM_SCRATCH:-0}"
-export RESUME_PATH="${RESUME_PATH:-}"
-export STAGE2_RESUME_PATH="${STAGE2_RESUME_PATH:-}"
-
-# --- Performance ---
-export USE_AUGMENTATION="${USE_AUGMENTATION:-1}"
-export AUGMENTATION_MODE="${AUGMENTATION_MODE:-legacy_mix}"
-export AUGMENTATION_PROB="${AUGMENTATION_PROB:-0.5}"
-export USE_CACHED_DATASET="${USE_CACHED_DATASET:-1}"
-export CACHE_FORMAT="${CACHE_FORMAT:-indexed_v2}"
-export CACHE_SHARD_SIZE_MB="${CACHE_SHARD_SIZE_MB:-512}"
-export VLM_BATCHED_FORWARD="${VLM_BATCHED_FORWARD:-1}"
-export EMBEDDER_TENSOR_FASTPATH="${EMBEDDER_TENSOR_FASTPATH:-1}"
-export ALLOW_TF32="${ALLOW_TF32:-1}"
-export CUDNN_BENCHMARK="${CUDNN_BENCHMARK:-1}"
-export FUSED_ADAMW="${FUSED_ADAMW:-1}"
-export NUM_WORKERS="${NUM_WORKERS:-4}"
-export DATASET_NUM_WORKERS="${DATASET_NUM_WORKERS:-8}"
-export PREFETCH_FACTOR="${PREFETCH_FACTOR:-4}"
-export CACHE_EXPORT_WORKERS="${CACHE_EXPORT_WORKERS:-12}"
-export CACHE_EXPORT_CHUNKSIZE="${CACHE_EXPORT_CHUNKSIZE:-16}"
-export AUTO_EXPORT_CACHED_DATASET="${AUTO_EXPORT_CACHED_DATASET:-1}"
-export DISABLE_PIN_MEMORY="${DISABLE_PIN_MEMORY:-0}"
-export DISABLE_PERSISTENT_WORKERS="${DISABLE_PERSISTENT_WORKERS:-0}"
-
-# --- Logging ---
-export DISABLE_SWANLAB="${DISABLE_SWANLAB:-1}"
-export SKIP_VIDEO_CHECK="${SKIP_VIDEO_CHECK:-0}"
-export VIDEO_CHECK_PYTHON="${VIDEO_CHECK_PYTHON:-python3}"
-export VIDEO_CHECK_FAIL_FAST="${VIDEO_CHECK_FAIL_FAST:-0}"
-export VIDEO_CHECK_REPORT="${VIDEO_CHECK_REPORT:-$RUN_ROOT/video_validation_report.json}"
-export SEED="${SEED:-42}"
-export SWANLAB_PROJECT="${SWANLAB_PROJECT:-evo1-pro}"
-export ENABLE_TRAIN_MONITOR="${ENABLE_TRAIN_MONITOR:-1}"
-export MONITOR_REFRESH_SEC="${MONITOR_REFRESH_SEC:-1.0}"
-export FORCE_NORMSTATS="${FORCE_NORMSTATS:-0}"
-if [[ -z "${DISABLE_TQDM:-}" ]]; then
-  if [[ "$ENABLE_TRAIN_MONITOR" == "1" ]]; then
-    export DISABLE_TQDM=1
-  else
-    export DISABLE_TQDM=0
-  fi
-fi
-
-# --- Dim mismatch: not needed, config and data both are 6 ---
-export ALLOW_DIM_MISMATCH=0
-export TORCH_NCCL_AVOID_RECORD_STREAMS="${TORCH_NCCL_AVOID_RECORD_STREAMS:-1}"
-export NCCL_ASYNC_ERROR_HANDLING="${NCCL_ASYNC_ERROR_HANDLING:-1}"
 
 echo "============================================================"
 echo "SO101 'Put Yellow on Green' Training"

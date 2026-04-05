@@ -5,15 +5,11 @@ import yaml
 from torch.utils.data import DataLoader
 
 try:
-    from .cached_dataset import CachedLeRobotDataset
-    from .indexed_cached_dataset import IndexedCachedLeRobotDataset
-    from .exporter import build_export_key, export_cached_dataset
+    from .cache import build_cached_dataset as build_cached_dataset_from_cache
     from .lerobot_dataset_pretrain_mp import LeRobotDataset
     from .utils import collate_batch
 except ImportError:
-    from dataset.cached_dataset import CachedLeRobotDataset
-    from dataset.indexed_cached_dataset import IndexedCachedLeRobotDataset
-    from dataset.exporter import build_export_key, export_cached_dataset
+    from dataset.cache import build_cached_dataset as build_cached_dataset_from_cache
     from dataset.lerobot_dataset_pretrain_mp import LeRobotDataset
     from dataset.utils import collate_batch
 
@@ -28,41 +24,9 @@ def load_dataset_config(config: dict) -> dict:
         return yaml.safe_load(handle)
 
 
-def _resolve_manifest_path(config: dict, dataset_config: dict):
-    cache_dir = config.get('cache_dir')
-    from .utils import dataset_cache_root
-    cache_root = dataset_cache_root(cache_dir)
-    export_key = build_export_key(config, dataset_config)
-    return cache_root / 'exports' / export_key / 'manifest.json'
-
-
 def build_cached_dataset(config: dict):
     dataset_config = load_dataset_config(config)
-    manifest_path = _resolve_manifest_path(config, dataset_config)
-    logger.info('Dataset mode=cached export_key=%s', manifest_path.parent.name)
-    if not manifest_path.exists():
-        if config.get('auto_export_cached_dataset', True):
-            manifest_path = export_cached_dataset(config, dataset_config)
-        else:
-            raise FileNotFoundError(f'Cached dataset manifest not found: {manifest_path}')
-    with open(manifest_path, "r", encoding="utf-8") as handle:
-        manifest = yaml.safe_load(handle)
-    schema_version = int(manifest.get("schema_version", 0))
-    if schema_version == 2:
-        return IndexedCachedLeRobotDataset(
-            manifest_path,
-            image_size=config.get("image_size", 448),
-            use_augmentation=config.get("use_augmentation", False),
-            augmentation_mode=config.get("augmentation_mode", "legacy_mix"),
-            augmentation_prob=float(config.get("augmentation_prob", 0.5)),
-        )
-    return CachedLeRobotDataset(
-        manifest_path,
-        image_size=config.get('image_size', 448),
-        use_augmentation=config.get('use_augmentation', False),
-        augmentation_mode=config.get("augmentation_mode", "legacy_mix"),
-        augmentation_prob=float(config.get("augmentation_prob", 0.5)),
-    )
+    return build_cached_dataset_from_cache(config, dataset_config)
 
 
 def build_dataset(config: dict):
