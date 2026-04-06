@@ -1,22 +1,10 @@
 
-# Evo-1: Lightweight Vision-Language-Action Model with Preserved Semantic Alignment [CVPR 2026]
-
-[![Paper](https://img.shields.io/badge/arXiv-Paper-red)](https://arxiv.org/abs/2511.04555)
-[![HuggingFace Models](https://img.shields.io/badge/HuggingFace-Evo1_MetaWorld_Model-yellow)](https://huggingface.co/MINT-SJTU/Evo1_MetaWorld/tree/main)
-[![HuggingFace Models](https://img.shields.io/badge/HuggingFace-Evo1_LIBERO_Model-yellow)](https://huggingface.co/MINT-SJTU/Evo1_LIBERO/tree/main)
-[![Dataset](https://img.shields.io/badge/HuggingFace-Dataset_MetaWorld-orange)](https://huggingface.co/datasets/MINT-SJTU/Evo1_MetaWorld_Dataset/tree/main)
-[![Website](https://img.shields.io/badge/Github-Website-green)](https://mint-sjtu.github.io/Evo-1.io/)
-
-> This codebase merges Evo-1 (original) and Evo_2 (enhanced LA2VLA variant) into a unified version.
-> See [MERGE_REPORT.md](MERGE_REPORT.md) for details.
-
----
-
-# Evo-1 LA2VLA Training Guide
+# Evo-1 LA2VLA
+  
 
 请按照下面的部分进行训练：先根据Installation的指示安装Evo1的环境（若已装过，直接跳过即可），然后按照Training的步骤下载数据集，并开展训练。
 
-## Installation
+## ⚙️ Installation
 
 Prepare the environment for Evo-1
 
@@ -37,12 +25,12 @@ cd Evo_1
 pip install -r requirements.txt
 
 # You may need to reduce MAX_JOBS to suit your computer
-# (!!! This is a critical step -- skipping it may cause lower success rate or unstable robot motion !!!)
+# (!!! This is a critical step — skipping it may cause lower success rate or unstable robot motion !!!)
 MAX_JOBS=64 pip install -v flash-attn --no-build-isolation
 ```
 
 
-## Training
+## 🧠 Training
 ### Step 1 数据集配置
 #### Step1.1 下载数据集
 首先, 需要下载用于预训练的数据集, 假设你初始在项目主目录下, 然后运行下面的指令下载数据集
@@ -155,7 +143,7 @@ cd ../../..
 ```
 
 #### Step 4.2 修改数据配置
-编辑 `Evo_1/dataset/config.yaml`. 先整个文件替换为如下内容:
+编辑 `Evo_1/dataset/config.yaml`. 先整个文件替换为如下内容: 
 > 核心就是修改了一下 data_groups下面的键名. 如果你不想破坏原本的配置文件, 你也可以选择按照下面的内容, 仅修改datasets_manifiest, 并将原本的data_groups下的键名注释掉, 复制上新的键名.
 
 ```yaml
@@ -168,12 +156,12 @@ datasets_manifiest: libero_4suite_only_standard.pkl # Example: dataset_manifest_
 data_groups:
   franka_ee_pose_delta:
     libero_10_no_noops_lerobot:
-      path: /the/path/to/your/libero_10_dataset
+      path: /the/path/to/your/libero_10_dataset # example: /your/path/to/Evo1-LA2VLA/Evo1_training_dataset/libero_standard/libero_10_no_noops_1.0.0_lerobot
       view_map:
         image_1: observation.images.image
         image_2: observation.images.wrist_image
       use_delta_action: False
-      process_suite: franka_ee_pose
+      process_suite: franka_ee_pose # must set
 
     libero_goal_no_noops_lerobot:
       path: /the/path/to/your/libero_goal_dataset
@@ -199,7 +187,7 @@ data_groups:
       use_delta_action: False
       process_suite: franka_ee_pose
 ```
-然后将四个数据集的 `path` 改成刚刚下载的新数据集的真实本地路径。方法与前面类似.
+然后将四个数据集的 `path` 改成刚刚下载的新数据集的真实本地路径。方法与前面类似. 
 
 
 #### Step 4.3 计算 norm_stats
@@ -236,11 +224,11 @@ accelerate launch --num_processes 1 --num_machines 1 --deepspeed_config_file ds_
 ----
 **以下为本次实验暂时不需要的部分，仅保留以供未来可能的使用，跑代码时可以不用看后面的部分.**
 
-## Simulation Benchmark
+##  Simulation Benchmark
 
-### Meta-World Benchmark
+### 🧪 Meta-World Benchmark
 
-#### 1 Prepare the environment for Meta-World
+### 1 Prepare the environment for Meta-World
 
 ```bash
 conda create -n metaworld python=3.10 -y
@@ -253,23 +241,23 @@ pip install packaging
 pip install huggingface_hub
 ```
 
-#### 2 Model Preparation
+### 2 Model Preparation
 
-##### 2.1 Download Model Weight
+### 📥 2.1 Download Model Weight
 
 ```bash
 hf download MINT-SJTU/Evo1_MetaWorld --local-dir /path/to/save/checkpoint/
 ```
 
 
-##### 2.2 Modify config
+### ✏️ 2.2 Modify config
 
-Modify checkpoint dir: [Evo1_server.py#L149](Evo_1/scripts/Evo1_server.py#L149)
-(Optional) Modify server port: [Evo1_server.py#L152](Evo_1/scripts/Evo1_server.py#L152)
+Modify checkpoint dir: [Evo1_server.py#L149](Evo_1/scripts/Evo1_server.py#L149)  
+(Optional) Modify server port: [Evo1_server.py#L152](Evo_1/scripts/Evo1_server.py#L152)  
 (Optional) Modify client port: [mt50_evo1_client_prompt.py#L40](MetaWorld_evaluation/mt50_evo1_client_prompt.py#L40)
 
 
-#### 3 Run Meta-World Evaluation
+### 3️⃣ Run Meta-World Evaluation
 
 ```bash
 # Terminal 1
@@ -291,9 +279,9 @@ python mt50_evo1_client_prompt.py
 
 ---
 
-### LIBERO Benchmark
+### 🧪 LIBERO Benchmark
 
-#### 1 Prepare the environment for LIBERO
+### 1️⃣ Prepare the environment for LIBERO
 
 ```bash
 conda create -n libero python=3.8.13 -y
@@ -317,22 +305,24 @@ pip install websockets
 pip install huggingface_hub
 ```
 
-#### 2 Model Preparation
+### 2️⃣ Model Preparation
 
-##### 2.1 Download Model Weight
+### 📥 2.1 Download Model Weight
 
 ```bash
 hf download MINT-SJTU/Evo1_LIBERO --local-dir /path/to/save/checkpoint/
 ```
 
-##### 2.2 Modify config
-Modify checkpoint dir: [Evo1_server.py#L149](Evo_1/scripts/Evo1_server.py#L149)
-Modify ckpt name: [libero_client_4tasks.py#L24](LIBERO_evaluation/libero_client_4tasks.py#L24)
-(Optional) Modify server port: [Evo1_server.py#L152](Evo_1/scripts/Evo1_server.py#L152)
-(Optional) Modify client port: [libero_client_4tasks.py#L23](LIBERO_evaluation/libero_client_4tasks.py#L23)
 
 
-#### 3 Run LIBERO Evaluation
+### ✏️ 2.2 Modify config
+Modify checkpoint dir: [Evo1_server.py#L149](Evo_1/scripts/Evo1_server.py#L149)  
+Modify ckpt name: [libero_client_4tasks.py#L24](LIBERO_evaluation/libero_client_4tasks.py#L24)  
+(Optional) Modify server port: [Evo1_server.py#L152](Evo_1/scripts/Evo1_server.py#L152)  
+(Optional) Modify client port: [libero_client_4tasks.py#L23](LIBERO_evaluation/libero_client_4tasks.py#L23)  
+
+
+#### 3️⃣ Run LIBERO Evaluation
 
 ```bash
 # Terminal 1
@@ -353,9 +343,8 @@ python libero_client_4tasks.py
 ```
 
 
-## Inference
-
-因为模型在动作空间上进行了修改, 所以在推理时也需要针对具体下游任务做一些微小的调整. 推理时
+Step 5 Inference
+因为模型在动作空间上进行了修改, 所以在推理时也需要针对具体下游任务做一些微小的调整. 推理时  
 ```bash
 port = 9000
 
@@ -366,76 +355,3 @@ dataset_key = "libero_10_no_noops_lerobot"
 其中arm_key和dataset_key需要与config.yaml文件里相应机械臂-数据集的键名保持一致. (这点很重要, 不然就会发生归一化的错误)
 
 在下游任务的client脚本中也可能需要做一些修改. client发送和接收到的都是原始的state或action, 归一化和反归一化都发生在server中. 但是client收到的动作是相对动作空间中的动作, 因此, 如果数据集原本使用的是绝对动作空间中的动作, 就需要在client的脚本中增加一个逻辑: 把模型返回的相对动作通过累加法转换回绝对动作. 此外, 对ckpt_name和port进行的修改都和Evo1原版一致.
-
-## Inference in Lerobot SO100/SO101
-
-We add our policy in /so100_evo1/lerobot-main/src/lerobot/policies/evo1/
-
-### Environment Setup for Collecting LeRobot v2.1 Data
-
-The environment for data collection is different from the environment used for evaluation, because collecting demonstrations requires compatibility with the LeRobot v2.1 dataset format.
-```bash
-conda create -y -n lerobot python=3.10
-conda activate lerobot
-git clone https://github.com/huggingface/lerobot.git
-cd lerobot
-git checkout v0.3.2
-pip install -e .
-pip install -e ".[feetech]"
-```
-
-### Environment Setup for Evaluation
-```bash
-cd Evo_1/so100_evo1/
-conda create -n Evo1_SO100 python=3.10
-conda activate Evo1_SO100
-
-# Install FlashAttention
-wget https://ghproxy.net/https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.7cxx11abiTRUE-cp310-cp310-linux_x86_64.whl
-pip install flash_attn-2.8.3+cu12torch2.7cxx11abiTRUE-cp310-cp310-linux_x86_64.whl
-
-# Install LeRobot
-conda install ffmpeg -c conda-forge
-cd lerobot-main
-pip install -e.
-pip install -e ".[feetech]"
-
-cd Evo_1/so100_evo1/
-export HF_LEROBOT_HOME="Adress of your own LEROBOT_HOME"
-pip install transformers accelerate timm
-```
-
-### Run the Lerobot SO100/SO101
-
-```bash
-cd Evo-1/so100_evo1
-
-lerobot-record \
-    --robot.type=so100_follower \
-    --robot.port=/dev/ttyACMXXXXXXX \
-    --robot.id=your_so100_follower_arm_id \
-    --robot.cameras="{ 
-      front: {type: opencv, index_or_path: 2, width: 640, height: 480, fps: 30},
-      wrist: {type: opencv, index_or_path: 0, width: 640, height: 480, fps: 30}
-    }" \
-    --display_data=true \
-    --dataset.repo_id=${HF_USER}/eval_evo1 \
-    --dataset.single_task="prompt of your task" \
-    --policy.path= /path/of/your/checkpoint/
-```
-
-## Citation
-```bibtex
-@article{lin2025evo,
-  title={Evo-1: Lightweight Vision-Language-Action Model with Preserved Semantic Alignment},
-  author={Lin, Tao and Zhong, Yilei and Du, Yuxin and Zhang, Jingjing and Liu, Jiting and Chen, Yinxinyu and Gu, Encheng and Liu, Ziyan and Cai, Hongyi and Zou, Yanwen and others},
-  journal={arXiv preprint arXiv:2511.04555},
-  year={2025}
-}
-```
-
-## Contact
-
-If you encounter any issues or have suggestions,
-please open an issue or start a discussion on GitHub.
-We sincerely welcome your feedback and contributions.

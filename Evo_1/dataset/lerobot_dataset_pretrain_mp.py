@@ -158,80 +158,66 @@ def _process_parquet_file_worker(args):
         if max_samples_per_file is not None:
             df = df.head(max_samples_per_file)
 
-        cache_subdir = cache_dir / arm_name / dataset_name / parquet_path.parent.name
-        cache_subdir.mkdir(parents=True, exist_ok=True)
-        cache_key = f"{parquet_path.stem}_h{action_horizon}_m{max_samples_per_file if max_samples_per_file is not None else 'all'}"
-        shard_path = cache_subdir / f"{cache_key}.bin"
-        index_path = cache_subdir / f"{cache_key}.index.json"
-        tmp_shard_path = cache_subdir / f"{cache_key}.bin.tmp"
-        tmp_index_path = cache_subdir / f"{cache_key}.index.json.tmp"
+        episode_files = []
+        for i in range(len(df) - action_horizon + 1): 
+            start_idx = i
+            end_idx = i + action_horizon
+            
+      
+            cache_subdir = cache_dir / arm_name / dataset_name / parquet_path.parent.name / parquet_path.stem
+            cache_filename = f"{start_idx}_{end_idx}.pkl"
+            cache_filepath = cache_subdir / cache_filename
+            
+            
+            if cache_filepath.exists():
+                episode_files.append(str(cache_filepath))
+                continue
+            
+            logging.info(f"build {cache_filename}")
+            sub_df = df.iloc[i: i + action_horizon]
+            
+            # use process suite to extract state and actions
+            processed_data = suite.process(sub_df, use_delta_action=use_delta_action)
+            init_state = processed_data.state
+            actions = processed_data.actions
+            
+            video_paths = {}
+            base_video_path = dataset_path / "videos" / parquet_path.parent.name
 
-        # Reuse indexed shard cache if available.
-        if shard_path.exists() and index_path.exists():
-            try:
-                with open(index_path, "r", encoding="utf-8") as f:
-                    indexed_refs = json.load(f)
-                if indexed_refs:
-                    return indexed_refs, None
-            except Exception as e:
-                logging.warning("failed to load index file %s: %s, rebuilding shard", index_path, e)
-
-        episode_refs = []
-        offset = 0
-        with open(tmp_shard_path, "wb") as shard_f:
-            for i in range(len(df) - action_horizon + 1):
-                sub_df = df.iloc[i: i + action_horizon]
-
-                # use process suite to extract state and actions
-                processed_data = suite.process(sub_df, use_delta_action=use_delta_action)
-                init_state = processed_data.state
-                actions = processed_data.actions
-
-                video_paths = {}
-                base_video_path = dataset_path / "videos" / parquet_path.parent.name
-                for view_key, view_folder in view_map.items():
-                    full_path = base_video_path / view_folder / f"{parquet_path.stem}.mp4"
-                    if full_path.exists():
-                        video_paths[view_key] = str(full_path)
-                    else:
-                        logging.warning(f"missing video file: {full_path}")
-
-                task_index = sub_df.iloc[0].get("task_index", None)
-                if task_index is not None and task_index in task_mapping:
-                    prompt = task_mapping[task_index]
+            for view_key, view_folder in view_map.items():
+                full_path = base_video_path / view_folder / f"{parquet_path.stem}.mp4"
+                logging.info(f"full_path {full_path}")
+                if full_path.exists():
+                    video_paths[view_key] = str(full_path)
                 else:
-                    logging.info(f"cannot find task description from task_index={task_index}")
-                    prompt = ""
+                    logging.warning(f"missing video file: {full_path}")
+            
+            
+            task_index = sub_df.iloc[0].get("task_index", None)
+            if task_index is not None and task_index in task_mapping:
+                prompt = task_mapping[task_index]
+            else:
+                logging.info(f"cannot find task description from task_index={task_index}")
+                prompt = ""
 
-                episode = {
-                    "arm_key": arm_name,
-                    "dataset_key": dataset_name,
-                    "prompt": prompt,
-                    "state": init_state,
-                    "action": actions,
-                    "video_paths": video_paths,
-                    "timestamp": sub_df.iloc[0].get("timestamp", None),
-                }
-                payload = pickle.dumps(episode, protocol=pickle.HIGHEST_PROTOCOL)
-                shard_f.write(payload)
-                episode_refs.append({
-                    "shard_path": str(shard_path),
-                    "offset": offset,
-                    "size": len(payload),
-                })
-                offset += len(payload)
-
-        with open(tmp_index_path, "w", encoding="utf-8") as f:
-            json.dump(episode_refs, f)
-        os.replace(tmp_shard_path, shard_path)
-        os.replace(tmp_index_path, index_path)
-        return episode_refs, None
-
+            episode = {
+                "arm_key": arm_name,
+                "dataset_key": dataset_name,
+                "prompt": prompt,
+                "state": init_state,
+                "action": actions,
+                "video_paths": video_paths,
+                "timestamp": sub_df.iloc[0].get("timestamp", None),
+            }
+            
+            cache_subdir.mkdir(parents=True, exist_ok=True)
+            with open(cache_filepath, 'wb') as f:
+                pickle.dump(episode, f)
+            
+            episode_files.append(str(cache_filepath))
+        return episode_files, None 
+        
     except Exception as e:
-        if 'tmp_shard_path' in locals() and Path(tmp_shard_path).exists():
-            Path(tmp_shard_path).unlink(missing_ok=True)
-        if 'tmp_index_path' in locals() and Path(tmp_index_path).exists():
-            Path(tmp_index_path).unlink(missing_ok=True)
         error_msg = f"Error processing file {parquet_path}: {str(e)}"
         logging.error(error_msg)
         return [], error_msg
@@ -279,6 +265,9 @@ class LeRobotDataset(Dataset):
         if self.video_backend == "decord" and not self.video_backend_kwargs:
             self.video_backend_kwargs = {"ctx": "cpu"}  
 
+        self._load_metadata()
+        self._load_trajectories()
+
         self.basic_transform = T.Compose([
             T.Resize((448, 448), interpolation=InterpolationMode.BICUBIC),
             T.ToTensor()
@@ -286,28 +275,10 @@ class LeRobotDataset(Dataset):
 
         self.aug_transform = T.Compose([
             T.RandomResizedCrop(448, scale=(0.95, 1.0), interpolation=InterpolationMode.BICUBIC),
-            T.RandomRotation(degrees=(-5, 5), interpolation=InterpolationMode.BICUBIC),
+            T.RandomRotation(degrees=(-5, 5), interpolation=InterpolationMode.BICUBIC), 
             T.ColorJitter(brightness=0.3, contrast=0.4, saturation=0.5, hue=0.08),
             T.ToTensor()
         ])
-
-        self._load_metadata()
-        self._load_trajectories()
-
-    @staticmethod
-    def _is_valid_shard_manifest(entries: List[Any], check_limit: int = 256) -> bool:
-        if not entries:
-            return False
-        if not isinstance(entries[0], dict) or "shard_path" not in entries[0]:
-            return False
-
-        to_check = entries[: min(check_limit, len(entries))]
-        missing_count = 0
-        for item in to_check:
-            shard_path = item.get("shard_path")
-            if not shard_path or not Path(shard_path).exists():
-                missing_count += 1
-        return missing_count == 0
 
     def _load_metadata(self):
      
@@ -381,22 +352,8 @@ class LeRobotDataset(Dataset):
             logging.info(f"Loading dataset manifest directly from {manifest_path}...")
             with open(manifest_path, 'rb') as f:
                 self.data = pickle.load(f)
-            # Legacy manifests store per-sample pickle file paths (fragmented).
-            # Rebuild once to switch to shard-index refs.
-            if self.data and isinstance(self.data[0], dict) and "shard_path" in self.data[0]:
-                if self._is_valid_shard_manifest(self.data):
-                    logging.info(f"Loaded {len(self.data)} episodes from manifest.")
-                    return
-                logging.warning(
-                    "Manifest shard paths are stale/missing. Rebuilding cache index and manifest from parquet files."
-                )
-                self.data = []
-            if self.data and isinstance(self.data[0], str):
-                logging.info("Legacy manifest detected, rebuilding shard-index cache to reduce file fragmentation.")
-                self.data = []
-            else:
-                logging.info(f"Loaded {len(self.data)} episodes from manifest.")
-                return
+            logging.info(f"Loaded {len(self.data)} episodes from manifest.")
+            return
         
         logging.info("Manifest not found. Scanning parquet files (Main Process Only)...")
         parquet_process_units = []
@@ -547,26 +504,15 @@ class LeRobotDataset(Dataset):
     def __len__(self):
         return len(self.data)
 
-    def _load_cached_item(self, cache_ref):
-        if isinstance(cache_ref, dict) and "shard_path" in cache_ref:
-            shard_path = cache_ref["shard_path"]
-            offset = int(cache_ref["offset"])
-            size = int(cache_ref["size"])
-            with open(shard_path, "rb") as f:
-                f.seek(offset)
-                payload = f.read(size)
-            return pickle.loads(payload)
-        with open(cache_ref, "rb") as f:
-            return pickle.load(f)
-
     def __getitem__(self, idx):
 
-        cache_ref = self.data[idx]
+        cache_filepath = self.data[idx]
         
         try:
-            item = self._load_cached_item(cache_ref)
+            with open(cache_filepath, 'rb') as f:
+                item = pickle.load(f)
         except Exception as e:
-            logging.info(f"cannot load cache item {cache_ref}: {str(e)}")
+            logging.info(f"cannot load cache file {cache_filepath}: {str(e)}")
             
             return self[random.randint(0, len(self.data)-1)]
  

@@ -54,3 +54,18 @@
 - bs=4, 方案=A1：raise ChildFailedError( | torch.distributed.elastic.multiprocessing.errors.ChildFailedError: | traceback : Signal 11 (SIGSEGV) received by PID 1765071
 - bs=8, 方案=B0-main：CUDA out of memory. Tried to allocate 76.00 MiB. GPU 0 has a total capacity of 31.36 GiB of which 58.94 MiB is free. Including non-PyTorch memory, this process has 30.99 GiB memory in use. Of the allocated memory 29.37 GiB is allocated by PyTorch, and 94.15 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables) | raise ChildFailedError( | torch.distributed.elastic.multiprocessing.errors.ChildFailedError:
 - bs=8, 方案=A1：raise ChildFailedError( | torch.distributed.elastic.multiprocessing.errors.ChildFailedError: | traceback : Signal 11 (SIGSEGV) received by PID 1770587
+
+## 4. 方案参数设置含义
+
+- `vlm_batched_forward`
+  - 含义：控制 VLM 前向是“整批一次计算”还是“逐样本循环计算”。
+  - `1`：整批前向，通常吞吐更高。
+  - `0`：逐样本前向，通常更慢，且在当前训练栈下更易触发反向路径不稳定。
+- `embedder_tensor_fastpath`
+  - 含义：控制 Embedder 是否使用张量快速路径（减少中间转换与额外开销）。
+  - `1`：启用快速路径，通常可降低前向开销。
+  - `0`：关闭快速路径，回退到更通用实现。
+- `gradient_checkpointing_use_reentrant`
+  - 含义：控制梯度检查点的实现模式。
+  - `0`：non-reentrant（当前 B1 默认）。
+  - `1`：reentrant，用于对比不同 checkpoint 行为对稳定性与性能的影响。

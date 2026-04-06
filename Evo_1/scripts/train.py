@@ -867,13 +867,12 @@ def train(config):
     resume = get_with_warning(config, "resume", False)
     resume_path = get_with_warning(config, "resume_path", None)
     resume_pretrain = get_with_warning(config, "resume_pretrain", False)
-    vlm_batched_forward = bool(get_with_warning(config, "vlm_batched_forward", False))
+    vlm_batched_forward = bool(get_with_warning(config, "vlm_batched_forward", True))
     disable_tqdm = bool(get_with_warning(config, "disable_tqdm", False))
     grad_accum_steps = max(1, int(get_with_warning(config, "gradient_accumulation_steps", 1)))
     non_finite_max_streak = max(1, int(get_with_warning(config, "non_finite_max_streak", 5)))
     bench_segment_metrics = bool(get_with_warning(config, "bench_segment_metrics", False))
     bench_profiler_steps = int(get_with_warning(config, "bench_profiler_steps", 0))
-    bench_output_json = get_with_warning(config, "bench_output_json", None)
     segment_collector = SegmentMetricCollector(bench_segment_metrics, accelerator.device)
     profiler_collector = OptionalProfilerCollector(bench_profiler_steps, accelerator.device)
 
@@ -1176,46 +1175,6 @@ def train(config):
             global_peak_allocated_gb,
             global_peak_reserved_gb if global_peak_reserved_gb is not None else 0.0,
         )
-    if accelerator.is_main_process and bench_output_json:
-        output_path = os.path.abspath(os.path.expanduser(str(bench_output_json)))
-        output_dir = os.path.dirname(output_path)
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-        unwrapped_model = accelerator.unwrap_model(model_engine)
-        bench_payload = {
-            "timestamp": datetime.now().isoformat(),
-            "run_name": str(get_with_warning(config, "run_name", "default_run")),
-            "steps_completed": int(step),
-            "bench_segment_metrics": bool(bench_segment_metrics),
-            "bench_profiler_steps": int(bench_profiler_steps),
-            "iteration_seconds": segment_collector.get_iteration_seconds(),
-            "segment_metrics": segment_collector.to_json_ready(),
-            "profiler": profiler_collector.summary,
-            "module_memory_estimate": estimate_module_memory(unwrapped_model),
-            "global_memory_peak": {
-                "allocated_gib": float(global_peak_allocated_gb) if global_peak_allocated_gb is not None else None,
-                "reserved_gib": float(global_peak_reserved_gb) if global_peak_reserved_gb is not None else None,
-            },
-            "config_snapshot": {
-                "seed": int(seed),
-                "batch_size": int(get_with_warning(config, "batch_size", 16)),
-                "max_steps": int(max_steps),
-                "horizon": int(get_with_warning(config, "horizon", 50)),
-                "lr": float(lr),
-                "weight_decay": float(wd),
-                "warmup_steps": int(warmup_steps),
-                "vlm_batched_forward": bool(vlm_batched_forward),
-                "embedder_tensor_fastpath": bool(get_with_warning(config, "embedder_tensor_fastpath", False)),
-                "gradient_checkpointing_use_reentrant": bool(
-                    get_with_warning(config, "gradient_checkpointing_use_reentrant", False)
-                ),
-            },
-        }
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(bench_payload, f, indent=2)
-        logging.info("Saved benchmark JSON to %s", output_path)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Evo-1")
     parser.add_argument("--device", type=str, default="cuda")
@@ -1296,23 +1255,6 @@ if __name__ == "__main__":
     parser.add_argument("--disable_persistent_workers", action="store_true")
     parser.add_argument("--disable_pin_memory", action="store_true")
     parser.add_argument("--dropout", type=float, default=0.0)
-    parser.add_argument("--no_vlm_batched_forward", dest="vlm_batched_forward", action="store_false")
-    parser.add_argument("--vlm_batched_forward", dest="vlm_batched_forward", action="store_true")
-    parser.set_defaults(vlm_batched_forward=False)
-    parser.add_argument("--no_embedder_tensor_fastpath", dest="embedder_tensor_fastpath", action="store_false")
-    parser.add_argument("--embedder_tensor_fastpath", dest="embedder_tensor_fastpath", action="store_true")
-    parser.set_defaults(embedder_tensor_fastpath=False)
-    parser.add_argument(
-        "--gradient_checkpointing_use_reentrant",
-        dest="gradient_checkpointing_use_reentrant",
-        action="store_true",
-    )
-    parser.add_argument(
-        "--no_gradient_checkpointing_use_reentrant",
-        dest="gradient_checkpointing_use_reentrant",
-        action="store_false",
-    )
-    parser.set_defaults(gradient_checkpointing_use_reentrant=False)
     parser.add_argument("--disable_tf32", dest="allow_tf32", action="store_false")
     parser.add_argument("--allow_tf32", dest="allow_tf32", action="store_true")
     parser.set_defaults(allow_tf32=False)
@@ -1322,26 +1264,15 @@ if __name__ == "__main__":
     parser.add_argument("--disable_tqdm", action="store_true")
     parser.add_argument("--non_finite_max_streak", type=int, default=5)
     parser.add_argument("--inspect_params_verbose", action="store_true")
-    parser.add_argument(
-        "--bench_segment_metrics",
-        action="store_true",
-        help="Enable low-overhead segmented timing and memory accounting.",
-    )
-    parser.add_argument(
-        "--bench_profiler_steps",
-        type=int,
-        default=0,
-        help="Number of optimizer steps to capture with torch.profiler (0 disables).",
-    )
-    parser.add_argument(
-        "--bench_output_json",
-        type=str,
-        default=None,
-        help="Optional path to store benchmark metrics JSON.",
-    )
-
     args = parser.parse_args()
     config = vars(args)
+    # B1-only defaults (fixed): keep batched VLM + embedder fastpath + non-reentrant checkpointing.
+    config["vlm_batched_forward"] = True
+    config["embedder_tensor_fastpath"] = True
+    config["gradient_checkpointing_use_reentrant"] = False
+    # Disable benchmark-specific instrumentation/output entrypoints.
+    config["bench_segment_metrics"] = False
+    config["bench_profiler_steps"] = 0
     config["pin_memory"] = not bool(config.get("disable_pin_memory", False))
     config["persistent_workers"] = not bool(config.get("disable_persistent_workers", False))
     try:
