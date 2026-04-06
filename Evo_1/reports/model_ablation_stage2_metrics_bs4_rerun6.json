@@ -1,0 +1,1095 @@
+{
+  "generated_at": "2026-04-06T13:47:37.562914",
+  "dataset_root": "/home/zyl5090/Projects/Dataset/sample_dataset",
+  "env": {
+    "gpu": "NVIDIA GeForce RTX 5090 D, 32607 MiB, 580.126.09"
+  },
+  "commits": {
+    "current": "b1fbaab3e562ccf8b72f37db1977f4bf28bbea08",
+    "main": "69a42dcf9470f518fe459472a1037dde189a5e0a"
+  },
+  "config": {
+    "steps": 120,
+    "batch_size": 4,
+    "seed": 42,
+    "repeats": 1,
+    "bench_profiler_steps": 10,
+    "resume_path": null,
+    "enable_resume_pretrain": false
+  },
+  "common_supported_flags": [
+    "--action_head",
+    "--batch_size",
+    "--binarize_gripper",
+    "--ckpt_interval",
+    "--data_paths",
+    "--dataset_config_path",
+    "--dataset_type",
+    "--device",
+    "--disable_wandb",
+    "--dropout",
+    "--finetune_action_head",
+    "--finetune_vlm",
+    "--grad_clip_norm",
+    "--help",
+    "--horizon",
+    "--image_size",
+    "--log_interval",
+    "--lr",
+    "--max_steps",
+    "--num_layers",
+    "--num_workers",
+    "--per_action_dim",
+    "--resume",
+    "--resume_path",
+    "--resume_pretrain",
+    "--return_cls_only",
+    "--run_name",
+    "--save_dir",
+    "--state_dim",
+    "--use_augmentation",
+    "--vlm_name",
+    "--warmup_steps",
+    "--weight_decay"
+  ],
+  "schemes": {
+    "B0-main": {
+      "description": "origin/main \u57fa\u7ebf",
+      "repo_variant": "main",
+      "toggles": {},
+      "runs": [
+        {
+          "run_idx": 1,
+          "repo_variant": "main",
+          "status": "ok",
+          "return_code": 0,
+          "error": null,
+          "run_dir": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/B0-main/run1",
+          "train_log": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/B0-main/run1/train.log",
+          "bench_json": null,
+          "summary": {
+            "s_it_median": 0.2567398325753082,
+            "global_peak_allocated_gib": null,
+            "global_peak_reserved_gib": null,
+            "segment_metrics": null,
+            "profiler": null,
+            "module_memory_estimate": null,
+            "flops_per_iter": null,
+            "tflops": null
+          }
+        }
+      ]
+    },
+    "B1-current": {
+      "description": "\u5f53\u524d\u5206\u652f\u9ed8\u8ba4",
+      "repo_variant": "current",
+      "toggles": {
+        "vlm_batched_forward": true,
+        "embedder_tensor_fastpath": true,
+        "gradient_checkpointing_use_reentrant": false
+      },
+      "runs": [
+        {
+          "run_idx": 1,
+          "repo_variant": "current",
+          "status": "ok",
+          "return_code": 0,
+          "error": null,
+          "run_dir": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/B1-current/run1",
+          "train_log": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/B1-current/run1/train.log",
+          "bench_json": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/B1-current/run1/bench.json",
+          "summary": {
+            "s_it_median": 0.33014964101312216,
+            "global_peak_allocated_gib": 17.344179153442383,
+            "global_peak_reserved_gib": 19.6328125,
+            "segment_metrics": {
+              "data_wait_and_unpack": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 0.02265700022689998,
+                  "median": 0.0185704993782565,
+                  "p95": 0.03337397502036765,
+                  "max": 0.13554099132306874
+                },
+                "time_pct_of_iteration": 0.006690350344314281,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": -0.005326334635416667,
+                  "median": -0.00537109375,
+                  "p95": -0.00537109375,
+                  "max": 0.0
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                }
+              },
+              "vlm_forward": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 79.31161328985279,
+                  "median": 73.80546900094487,
+                  "p95": 90.54177614889338,
+                  "max": 437.4333120067604
+                },
+                "time_pct_of_iteration": 23.419802885109895,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 533.7947916666667,
+                  "median": 533.515625,
+                  "p95": 533.515625,
+                  "max": 567.015625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.016666666666666666,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 2.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 70.75201822916667,
+                  "median": 0.0,
+                  "p95": 651.056640625,
+                  "max": 677.5625
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.016666666666666666,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 2.0
+                }
+              },
+              "flow_matching_forward_and_loss": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 4.189568782264057,
+                  "median": 3.540393488947302,
+                  "p95": 4.767356054799166,
+                  "max": 63.6081260163337
+                },
+                "time_pct_of_iteration": 1.2371312470425757,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 270.788232421875,
+                  "median": 270.7880859375,
+                  "p95": 270.7880859375,
+                  "max": 270.8056640625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.13333333333333333,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 16.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 17.644514973958334,
+                  "median": 0.0,
+                  "p95": 162.333984375,
+                  "max": 169.333984375
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.13333333333333333,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 16.0
+                }
+              },
+              "backward": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 249.07217420089486,
+                  "median": 246.11081450711936,
+                  "p95": 258.86916727904463,
+                  "max": 430.03057298483327
+                },
+                "time_pct_of_iteration": 73.54813478112695,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": -773.3855509440104,
+                  "median": -822.67822265625,
+                  "p95": -822.67822265625,
+                  "max": 5092.4423828125
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.5,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12660.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 757.7130452473958,
+                  "median": 0.0,
+                  "p95": 6539.572265625,
+                  "max": 12450.6982421875
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.5,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12660.0
+                }
+              },
+              "optimizer_step": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 1.8415913941377464,
+                  "median": 1.8110270029865205,
+                  "p95": 2.1571575314737856,
+                  "max": 2.635074022691697
+                },
+                "time_pct_of_iteration": 0.5438006573892099,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 8.138020833333333e-06,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0009765625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                }
+              },
+              "iteration_total": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 338.6519249497117,
+                  "median": 329.98414350731764,
+                  "p95": 357.8430581415887,
+                  "max": 948.1073009956162
+                },
+                "time_pct_of_iteration": 100.0,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 31.1916748046875,
+                  "median": -18.38037109375,
+                  "p95": -18.38037109375,
+                  "max": 5930.26513671875
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.65,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12678.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 847.0205078125,
+                  "median": 0.0,
+                  "p95": 7361.3701171875,
+                  "max": 13306.01953125
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.65,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12678.0
+                }
+              }
+            },
+            "profiler": {
+              "profiled_optimizer_steps": 10,
+              "total_cuda_time_ms": 0.0,
+              "total_flops": 271352484170838.0,
+              "groups": {
+                "VLM": {
+                  "cpu_time_ms": 227.80528200001373,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 10
+                },
+                "FlowMatching": {
+                  "cpu_time_ms": 5.608828000009409,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 10
+                },
+                "Backward+Optimizer": {
+                  "cpu_time_ms": 1343.8172360000344,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 20
+                }
+              }
+            },
+            "module_memory_estimate": {
+              "embedder": {
+                "params": 653169280,
+                "trainable_params": 653169280,
+                "param_bytes": 1306338560,
+                "grad_bytes": 1306338560,
+                "optimizer_state_bytes_est": 5225354240,
+                "total_training_bytes_est": 7838031360,
+                "param_gib": 1.2166225910186768,
+                "grad_gib": 1.2166225910186768,
+                "optimizer_state_gib_est": 4.866490364074707,
+                "total_training_gib_est": 7.2997355461120605
+              },
+              "action_head": {
+                "params": 121072300,
+                "trainable_params": 121072300,
+                "param_bytes": 242144600,
+                "grad_bytes": 242144600,
+                "optimizer_state_bytes_est": 968578400,
+                "total_training_bytes_est": 1452867600,
+                "param_gib": 0.2255147323012352,
+                "grad_gib": 0.2255147323012352,
+                "optimizer_state_gib_est": 0.9020589292049408,
+                "total_training_gib_est": 1.3530883938074112
+              },
+              "other": {
+                "params": 0,
+                "trainable_params": 0,
+                "param_bytes": 0,
+                "grad_bytes": 0,
+                "optimizer_state_bytes_est": 0,
+                "total_training_bytes_est": 0,
+                "param_gib": 0.0,
+                "grad_gib": 0.0,
+                "optimizer_state_gib_est": 0.0,
+                "total_training_gib_est": 0.0
+              }
+            },
+            "flops_per_iter": 27135248417083.8,
+            "tflops": 82.19075548231561
+          }
+        }
+      ]
+    },
+    "A1": {
+      "description": "\u5173\u95ed batched VLM forward",
+      "repo_variant": "current",
+      "toggles": {
+        "vlm_batched_forward": false,
+        "embedder_tensor_fastpath": true,
+        "gradient_checkpointing_use_reentrant": false
+      },
+      "runs": [
+        {
+          "run_idx": 1,
+          "repo_variant": "current",
+          "status": "failed",
+          "return_code": 1,
+          "error": "return code 1",
+          "run_dir": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A1/run1",
+          "train_log": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A1/run1/train.log",
+          "bench_json": null,
+          "summary": null,
+          "retry_attempt": {
+            "time": "2026-04-06T14:35:10.064434",
+            "return_code": 1,
+            "error_summary": "raise ChildFailedError( | torch.distributed.elastic.multiprocessing.errors.ChildFailedError: | traceback : Signal 11 (SIGSEGV) received by PID 1765071",
+            "main_bench_patch": {
+              "attempted": true,
+              "applied": false,
+              "mode": "fallback_na",
+              "reason": "bench flags still absent after patch attempt",
+              "backup_path": null
+            }
+          },
+          "previous_result": {
+            "status": "failed",
+            "return_code": 1,
+            "error": "return code 1"
+          }
+        }
+      ]
+    },
+    "A2": {
+      "description": "\u5173\u95ed embedder tensor fastpath",
+      "repo_variant": "current",
+      "toggles": {
+        "vlm_batched_forward": true,
+        "embedder_tensor_fastpath": false,
+        "gradient_checkpointing_use_reentrant": false
+      },
+      "runs": [
+        {
+          "run_idx": 1,
+          "repo_variant": "current",
+          "status": "ok",
+          "return_code": 0,
+          "error": null,
+          "run_dir": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A2/run1",
+          "train_log": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A2/run1/train.log",
+          "bench_json": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A2/run1/bench.json",
+          "summary": {
+            "s_it_median": 0.3493828330101678,
+            "global_peak_allocated_gib": 17.344179153442383,
+            "global_peak_reserved_gib": 19.6328125,
+            "segment_metrics": {
+              "data_wait_and_unpack": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 0.021425707382149994,
+                  "median": 0.018585502402856946,
+                  "p95": 0.031161992228589952,
+                  "max": 0.11580099817365408
+                },
+                "time_pct_of_iteration": 0.00594562296868096,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": -0.005326334635416667,
+                  "median": -0.00537109375,
+                  "p95": -0.00537109375,
+                  "max": 0.0
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                }
+              },
+              "vlm_forward": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 102.0462303837121,
+                  "median": 93.49056451173965,
+                  "p95": 123.73159320413833,
+                  "max": 665.1910040236544
+                },
+                "time_pct_of_iteration": 28.317777351060997,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 533.7947916666667,
+                  "median": 533.515625,
+                  "p95": 533.515625,
+                  "max": 567.015625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.016666666666666666,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 2.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 70.75201822916667,
+                  "median": 0.0,
+                  "p95": 651.056640625,
+                  "max": 677.5625
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.016666666666666666,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 2.0
+                }
+              },
+              "flow_matching_forward_and_loss": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 4.074714817882826,
+                  "median": 3.5278379946248606,
+                  "p95": 4.569107624411116,
+                  "max": 56.43409301410429
+                },
+                "time_pct_of_iteration": 1.1307313023518815,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 270.788232421875,
+                  "median": 270.7880859375,
+                  "p95": 270.7880859375,
+                  "max": 270.8056640625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.13333333333333333,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 16.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 17.644514973958334,
+                  "median": 0.0,
+                  "p95": 162.333984375,
+                  "max": 169.333984375
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.13333333333333333,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 16.0
+                }
+              },
+              "backward": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 248.24704194179503,
+                  "median": 245.82661699969321,
+                  "p95": 258.36878624686506,
+                  "max": 395.1716230076272
+                },
+                "time_pct_of_iteration": 68.88842865957841,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": -773.3855509440104,
+                  "median": -822.67822265625,
+                  "p95": -822.67822265625,
+                  "max": 5092.4423828125
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.5,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12660.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 757.7130452473958,
+                  "median": 0.0,
+                  "p95": 6539.572265625,
+                  "max": 12450.6982421875
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.5,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12660.0
+                }
+              },
+              "optimizer_step": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 1.826263015633837,
+                  "median": 1.8076370033668354,
+                  "p95": 2.1901380532654002,
+                  "max": 2.462592994561419
+                },
+                "time_pct_of_iteration": 0.5067870637331325,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 8.138020833333333e-06,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0009765625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                }
+              },
+              "iteration_total": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 360.36101675150957,
+                  "median": 349.3828330101678,
+                  "p95": 378.0087333434494,
+                  "max": 1134.6754290279932
+                },
+                "time_pct_of_iteration": 100.0,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 31.1916748046875,
+                  "median": -18.38037109375,
+                  "p95": -18.38037109375,
+                  "max": 5930.26513671875
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.65,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12678.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 847.0205078125,
+                  "median": 0.0,
+                  "p95": 7361.3701171875,
+                  "max": 13306.01953125
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.65,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12678.0
+                }
+              }
+            },
+            "profiler": {
+              "profiled_optimizer_steps": 10,
+              "total_cuda_time_ms": 0.0,
+              "total_flops": 271352484170838.0,
+              "groups": {
+                "VLM": {
+                  "cpu_time_ms": 393.20642799999086,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 10
+                },
+                "FlowMatching": {
+                  "cpu_time_ms": 16.857197999998927,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 10
+                },
+                "Backward+Optimizer": {
+                  "cpu_time_ms": 1255.8112750000203,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 20
+                }
+              }
+            },
+            "module_memory_estimate": {
+              "embedder": {
+                "params": 653169280,
+                "trainable_params": 653169280,
+                "param_bytes": 1306338560,
+                "grad_bytes": 1306338560,
+                "optimizer_state_bytes_est": 5225354240,
+                "total_training_bytes_est": 7838031360,
+                "param_gib": 1.2166225910186768,
+                "grad_gib": 1.2166225910186768,
+                "optimizer_state_gib_est": 4.866490364074707,
+                "total_training_gib_est": 7.2997355461120605
+              },
+              "action_head": {
+                "params": 121072300,
+                "trainable_params": 121072300,
+                "param_bytes": 242144600,
+                "grad_bytes": 242144600,
+                "optimizer_state_bytes_est": 968578400,
+                "total_training_bytes_est": 1452867600,
+                "param_gib": 0.2255147323012352,
+                "grad_gib": 0.2255147323012352,
+                "optimizer_state_gib_est": 0.9020589292049408,
+                "total_training_gib_est": 1.3530883938074112
+              },
+              "other": {
+                "params": 0,
+                "trainable_params": 0,
+                "param_bytes": 0,
+                "grad_bytes": 0,
+                "optimizer_state_bytes_est": 0,
+                "total_training_bytes_est": 0,
+                "param_gib": 0.0,
+                "grad_gib": 0.0,
+                "optimizer_state_gib_est": 0.0,
+                "total_training_gib_est": 0.0
+              }
+            },
+            "flops_per_iter": 27135248417083.8,
+            "tflops": 77.6662327204099
+          }
+        }
+      ]
+    },
+    "A3": {
+      "description": "\u542f\u7528 reentrant gradient checkpointing",
+      "repo_variant": "current",
+      "toggles": {
+        "vlm_batched_forward": true,
+        "embedder_tensor_fastpath": true,
+        "gradient_checkpointing_use_reentrant": true
+      },
+      "runs": [
+        {
+          "run_idx": 1,
+          "repo_variant": "current",
+          "status": "ok",
+          "return_code": 0,
+          "error": null,
+          "run_dir": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A3/run1",
+          "train_log": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A3/run1/train.log",
+          "bench_json": "/home/zyl5090/Projects/Evo_2/runs/model_ablation_stage2_rerun6_bs4/A3/run1/bench.json",
+          "summary": {
+            "s_it_median": 0.32970468800340313,
+            "global_peak_allocated_gib": 17.34443473815918,
+            "global_peak_reserved_gib": 19.6328125,
+            "segment_metrics": {
+              "data_wait_and_unpack": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 0.021520358131965622,
+                  "median": 0.018645005184225738,
+                  "p95": 0.03244705003453417,
+                  "max": 0.09339099051430821
+                },
+                "time_pct_of_iteration": 0.006379593713184965,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": -0.005326334635416667,
+                  "median": -0.00537109375,
+                  "p95": -0.00537109375,
+                  "max": 0.0
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                }
+              },
+              "vlm_forward": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 77.22124132633326,
+                  "median": 72.26859651564155,
+                  "p95": 81.34577549353706,
+                  "max": 489.40330199548043
+                },
+                "time_pct_of_iteration": 22.891819116990597,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 533.7947916666667,
+                  "median": 533.515625,
+                  "p95": 533.515625,
+                  "max": 567.015625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.016666666666666666,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 2.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 70.75201822916667,
+                  "median": 0.0,
+                  "p95": 651.056640625,
+                  "max": 677.5625
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.016666666666666666,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 2.0
+                }
+              },
+              "flow_matching_forward_and_loss": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 4.185503100355466,
+                  "median": 3.5456079931464046,
+                  "p95": 4.985573538579047,
+                  "max": 65.40810098522343
+                },
+                "time_pct_of_iteration": 1.2407697447135853,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 270.788232421875,
+                  "median": 270.7880859375,
+                  "p95": 270.7880859375,
+                  "max": 270.8056640625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.13333333333333333,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 16.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 17.644514973958334,
+                  "median": 0.0,
+                  "p95": 162.333984375,
+                  "max": 169.333984375
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.13333333333333333,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 16.0
+                }
+              },
+              "backward": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 250.24154684942914,
+                  "median": 247.72534948715474,
+                  "p95": 260.0897247044486,
+                  "max": 406.24945299350657
+                },
+                "time_pct_of_iteration": 74.18275240907823,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": -773.1238321940104,
+                  "median": -822.41650390625,
+                  "p95": -822.41650390625,
+                  "max": 5092.7041015625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.5,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12660.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 757.7152262369792,
+                  "median": 0.0,
+                  "p95": 6539.572265625,
+                  "max": 12450.9599609375
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.5,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12660.0
+                }
+              },
+              "optimizer_step": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 1.8689415669844796,
+                  "median": 1.8333475018152967,
+                  "p95": 2.1813360945088784,
+                  "max": 2.8768669872079045
+                },
+                "time_pct_of_iteration": 0.5540376139621063,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 8.138020833333333e-06,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0009765625
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 0.0,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 0.0
+                }
+              },
+              "iteration_total": {
+                "time_ms": {
+                  "count": 120,
+                  "mean": 337.3311702826565,
+                  "median": 329.2378444893984,
+                  "p95": 359.9505672507803,
+                  "max": 987.890051008435
+                },
+                "time_pct_of_iteration": 100.0,
+                "delta_allocated_mb": {
+                  "count": 120,
+                  "mean": 31.193855794270835,
+                  "median": -18.38037109375,
+                  "p95": -18.38037109375,
+                  "max": 5930.52685546875
+                },
+                "delta_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.65,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12678.0
+                },
+                "delta_peak_allocated_mb": {
+                  "count": 120,
+                  "mean": 847.0226888020833,
+                  "median": 0.0,
+                  "p95": 7361.3701171875,
+                  "max": 13306.28125
+                },
+                "delta_peak_reserved_mb": {
+                  "count": 120,
+                  "mean": 105.65,
+                  "median": 0.0,
+                  "p95": 0.0,
+                  "max": 12678.0
+                }
+              }
+            },
+            "profiler": {
+              "profiled_optimizer_steps": 10,
+              "total_cuda_time_ms": 0.0,
+              "total_flops": 271353511775318.0,
+              "groups": {
+                "VLM": {
+                  "cpu_time_ms": 175.46547599999525,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 10
+                },
+                "FlowMatching": {
+                  "cpu_time_ms": 4.782952000009711,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 10
+                },
+                "Backward+Optimizer": {
+                  "cpu_time_ms": 1337.083332999962,
+                  "cuda_time_ms": 0.0,
+                  "cuda_time_pct": null,
+                  "flops": 0.0,
+                  "calls": 20
+                }
+              }
+            },
+            "module_memory_estimate": {
+              "embedder": {
+                "params": 653169280,
+                "trainable_params": 653169280,
+                "param_bytes": 1306338560,
+                "grad_bytes": 1306338560,
+                "optimizer_state_bytes_est": 5225354240,
+                "total_training_bytes_est": 7838031360,
+                "param_gib": 1.2166225910186768,
+                "grad_gib": 1.2166225910186768,
+                "optimizer_state_gib_est": 4.866490364074707,
+                "total_training_gib_est": 7.2997355461120605
+              },
+              "action_head": {
+                "params": 121072300,
+                "trainable_params": 121072300,
+                "param_bytes": 242144600,
+                "grad_bytes": 242144600,
+                "optimizer_state_bytes_est": 968578400,
+                "total_training_bytes_est": 1452867600,
+                "param_gib": 0.2255147323012352,
+                "grad_gib": 0.2255147323012352,
+                "optimizer_state_gib_est": 0.9020589292049408,
+                "total_training_gib_est": 1.3530883938074112
+              },
+              "other": {
+                "params": 0,
+                "trainable_params": 0,
+                "param_bytes": 0,
+                "grad_bytes": 0,
+                "optimizer_state_bytes_est": 0,
+                "total_training_bytes_est": 0,
+                "param_gib": 0.0,
+                "grad_gib": 0.0,
+                "optimizer_state_gib_est": 0.0,
+                "total_training_gib_est": 0.0
+              }
+            },
+            "flops_per_iter": 27135351177531.8,
+            "tflops": 82.30198770255798
+          }
+        }
+      ]
+    }
+  }
+}

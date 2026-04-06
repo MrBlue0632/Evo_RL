@@ -1,4 +1,6 @@
 import argparse
+from contextlib import nullcontext
+from dataclasses import dataclass
 import inspect
 import json
 import logging
@@ -10,6 +12,7 @@ import sys
 import time
 import warnings
 from datetime import datetime
+from typing import Dict, Optional
 
 import numpy as np
 import torch
@@ -35,6 +38,251 @@ wandb = None
 swanlab = None
 WANDB_ENABLED = False
 SWANLAB_ENABLED = False
+
+
+BENCH_SEGMENTS = (
+    "data_wait_and_unpack",
+    "vlm_forward",
+    "flow_matching_forward_and_loss",
+    "backward",
+    "optimizer_step",
+    "iteration_total",
+)
+
+
+def _record_scope(name: str):
+    try:
+        return torch.profiler.record_function(name)
+    except Exception:
+        return nullcontext()
+
+
+def _bytes_to_gib(value: float) -> float:
+    return float(value) / float(1024 ** 3)
+
+
+@dataclass
+class SegmentRecord:
+    time_ms: list
+    delta_allocated_bytes: list
+    delta_reserved_bytes: list
+    delta_peak_allocated_bytes: list
+    delta_peak_reserved_bytes: list
+
+
+class SegmentMetricCollector:
+    def __init__(self, enabled: bool, device: torch.device):
+        self.enabled = bool(enabled)
+        self.device = device
+        self.use_cuda = self.enabled and torch.cuda.is_available() and device.type == "cuda"
+        self.records: Dict[str, SegmentRecord] = {
+            name: SegmentRecord([], [], [], [], []) for name in BENCH_SEGMENTS
+        }
+
+    def start(self, name: str):
+        if (not self.enabled) or (name not in self.records):
+            return None
+        if self.use_cuda:
+            torch.cuda.synchronize(device=self.device)
+            start_alloc = int(torch.cuda.memory_allocated(device=self.device))
+            start_reserved = int(torch.cuda.memory_reserved(device=self.device))
+            start_peak_alloc = int(torch.cuda.max_memory_allocated(device=self.device))
+            start_peak_reserved = int(torch.cuda.max_memory_reserved(device=self.device))
+        else:
+            start_alloc = 0
+            start_reserved = 0
+            start_peak_alloc = 0
+            start_peak_reserved = 0
+        return {
+            "name": name,
+            "start_time": time.perf_counter(),
+            "start_alloc": start_alloc,
+            "start_reserved": start_reserved,
+            "start_peak_alloc": start_peak_alloc,
+            "start_peak_reserved": start_peak_reserved,
+        }
+
+    def stop(self, handle):
+        if (not self.enabled) or (handle is None):
+            return
+        name = handle["name"]
+        record = self.records.get(name)
+        if record is None:
+            return
+        if self.use_cuda:
+            torch.cuda.synchronize(device=self.device)
+        elapsed_ms = (time.perf_counter() - handle["start_time"]) * 1000.0
+        record.time_ms.append(float(elapsed_ms))
+        if self.use_cuda:
+            end_alloc = int(torch.cuda.memory_allocated(device=self.device))
+            end_reserved = int(torch.cuda.memory_reserved(device=self.device))
+            end_peak_alloc = int(torch.cuda.max_memory_allocated(device=self.device))
+            end_peak_reserved = int(torch.cuda.max_memory_reserved(device=self.device))
+            record.delta_allocated_bytes.append(end_alloc - handle["start_alloc"])
+            record.delta_reserved_bytes.append(end_reserved - handle["start_reserved"])
+            record.delta_peak_allocated_bytes.append(max(0, end_peak_alloc - handle["start_peak_alloc"]))
+            record.delta_peak_reserved_bytes.append(max(0, end_peak_reserved - handle["start_peak_reserved"]))
+
+    @staticmethod
+    def _summarize(values: list) -> dict:
+        if not values:
+            return {
+                "count": 0,
+                "mean": None,
+                "median": None,
+                "p95": None,
+                "max": None,
+            }
+        arr = np.array(values, dtype=np.float64)
+        return {
+            "count": int(arr.size),
+            "mean": float(arr.mean()),
+            "median": float(np.median(arr)),
+            "p95": float(np.percentile(arr, 95)),
+            "max": float(arr.max()),
+        }
+
+    def to_json_ready(self) -> dict:
+        out = {}
+        total_time = sum(self.records["iteration_total"].time_ms) if self.records["iteration_total"].time_ms else 0.0
+        for name, rec in self.records.items():
+            out[name] = {
+                "time_ms": self._summarize(rec.time_ms),
+                "time_pct_of_iteration": (
+                    float(sum(rec.time_ms) / total_time * 100.0) if total_time > 0 else None
+                ),
+                "delta_allocated_mb": self._summarize([v / (1024 ** 2) for v in rec.delta_allocated_bytes]),
+                "delta_reserved_mb": self._summarize([v / (1024 ** 2) for v in rec.delta_reserved_bytes]),
+                "delta_peak_allocated_mb": self._summarize([v / (1024 ** 2) for v in rec.delta_peak_allocated_bytes]),
+                "delta_peak_reserved_mb": self._summarize([v / (1024 ** 2) for v in rec.delta_peak_reserved_bytes]),
+            }
+        return out
+
+    def get_iteration_seconds(self) -> list:
+        return [float(ms) / 1000.0 for ms in self.records["iteration_total"].time_ms]
+
+
+class OptionalProfilerCollector:
+    def __init__(self, profile_steps: int, device: torch.device):
+        self.enabled_steps = max(0, int(profile_steps))
+        self.device = device
+        self.profiler = None
+        self.active = False
+        self.optimizer_step_count = 0
+        self.summary = None
+
+        if self.enabled_steps <= 0:
+            return
+        try:
+            activities = [torch.profiler.ProfilerActivity.CPU]
+            if torch.cuda.is_available() and device.type == "cuda":
+                activities.append(torch.profiler.ProfilerActivity.CUDA)
+            self.profiler = torch.profiler.profile(
+                activities=activities,
+                schedule=torch.profiler.schedule(wait=0, warmup=0, active=self.enabled_steps, repeat=1),
+                profile_memory=True,
+                with_flops=True,
+                record_shapes=False,
+            )
+            self.profiler.start()
+            self.active = True
+        except Exception as exc:
+            logging.warning("Failed to start torch profiler: %s", exc)
+            self.profiler = None
+            self.active = False
+
+    def step(self):
+        if (not self.active) or self.profiler is None:
+            return
+        self.profiler.step()
+        self.optimizer_step_count += 1
+        if self.optimizer_step_count >= self.enabled_steps:
+            self.close()
+
+    @staticmethod
+    def _event_ms(event, attr_name: str) -> float:
+        return float(getattr(event, attr_name, 0.0) or 0.0) / 1000.0
+
+    def close(self):
+        if (not self.active) or self.profiler is None:
+            return
+        try:
+            self.profiler.stop()
+            events = self.profiler.key_averages()
+            total_cuda_ms = 0.0
+            total_flops = 0.0
+            grouped = {}
+            targets = ("VLM", "FlowMatching", "Backward+Optimizer")
+
+            for event in events:
+                total_cuda_ms += self._event_ms(event, "self_cuda_time_total")
+                total_flops += float(getattr(event, "flops", 0.0) or 0.0)
+
+            for key in targets:
+                row = next((event for event in events if event.key == key), None)
+                if row is None:
+                    grouped[key] = None
+                    continue
+                cuda_ms = self._event_ms(row, "self_cuda_time_total")
+                grouped[key] = {
+                    "cpu_time_ms": self._event_ms(row, "self_cpu_time_total"),
+                    "cuda_time_ms": cuda_ms,
+                    "cuda_time_pct": float((cuda_ms / total_cuda_ms) * 100.0) if total_cuda_ms > 0 else None,
+                    "flops": float(getattr(row, "flops", 0.0) or 0.0),
+                    "calls": int(getattr(row, "count", 0) or 0),
+                }
+
+            self.summary = {
+                "profiled_optimizer_steps": int(self.optimizer_step_count),
+                "total_cuda_time_ms": float(total_cuda_ms),
+                "total_flops": float(total_flops),
+                "groups": grouped,
+            }
+        except Exception as exc:
+            logging.warning("Failed to summarize profiler output: %s", exc)
+            self.summary = {
+                "profiled_optimizer_steps": int(self.optimizer_step_count),
+                "error": str(exc),
+            }
+        finally:
+            self.active = False
+            self.profiler = None
+
+
+def estimate_module_memory(model: nn.Module) -> dict:
+    buckets = {
+        "embedder": {"params": 0, "trainable_params": 0, "param_bytes": 0, "grad_bytes": 0},
+        "action_head": {"params": 0, "trainable_params": 0, "param_bytes": 0, "grad_bytes": 0},
+        "other": {"params": 0, "trainable_params": 0, "param_bytes": 0, "grad_bytes": 0},
+    }
+
+    for name, param in model.named_parameters():
+        if name.startswith("embedder."):
+            key = "embedder"
+        elif name.startswith("action_head."):
+            key = "action_head"
+        else:
+            key = "other"
+
+        numel = int(param.numel())
+        bytes_per_element = int(param.element_size())
+        buckets[key]["params"] += numel
+        buckets[key]["param_bytes"] += numel * bytes_per_element
+        if param.requires_grad:
+            buckets[key]["trainable_params"] += numel
+            buckets[key]["grad_bytes"] += numel * bytes_per_element
+
+    for key in buckets:
+        trainable_params = buckets[key]["trainable_params"]
+        optimizer_bytes = trainable_params * 8  # AdamW exp_avg + exp_avg_sq, fp32
+        total_bytes = buckets[key]["param_bytes"] + buckets[key]["grad_bytes"] + optimizer_bytes
+        buckets[key]["optimizer_state_bytes_est"] = optimizer_bytes
+        buckets[key]["total_training_bytes_est"] = total_bytes
+        buckets[key]["param_gib"] = _bytes_to_gib(buckets[key]["param_bytes"])
+        buckets[key]["grad_gib"] = _bytes_to_gib(buckets[key]["grad_bytes"])
+        buckets[key]["optimizer_state_gib_est"] = _bytes_to_gib(optimizer_bytes)
+        buckets[key]["total_training_gib_est"] = _bytes_to_gib(total_bytes)
+    return buckets
 
 
 def get_with_warning(config: dict, key: str, default):
@@ -578,11 +826,12 @@ def train(config):
         )
 
     if accelerator.is_main_process:
+        inspect_params_verbose = bool(get_with_warning(config, "inspect_params_verbose", False))
         inspect_named_submodules({
             "vision_model": model.embedder.model.vision_model,
             "language_model": model.embedder.model.language_model,
             "action_head": model.action_head,
-        })
+        }, verbose=inspect_params_verbose)
 
     lr = get_with_warning(config, "lr", 1e-5)
     wd = get_with_warning(config, "weight_decay", 1e-5)
@@ -622,11 +871,17 @@ def train(config):
     disable_tqdm = bool(get_with_warning(config, "disable_tqdm", False))
     grad_accum_steps = max(1, int(get_with_warning(config, "gradient_accumulation_steps", 1)))
     non_finite_max_streak = max(1, int(get_with_warning(config, "non_finite_max_streak", 5)))
+    bench_segment_metrics = bool(get_with_warning(config, "bench_segment_metrics", False))
+    bench_profiler_steps = int(get_with_warning(config, "bench_profiler_steps", 0))
+    bench_output_json = get_with_warning(config, "bench_output_json", None)
+    segment_collector = SegmentMetricCollector(bench_segment_metrics, accelerator.device)
+    profiler_collector = OptionalProfilerCollector(bench_profiler_steps, accelerator.device)
 
     if accelerator.is_main_process:
         logging.info(
             "Runtime settings: seed=%s rank_seed=%s allow_tf32=%s cudnn_benchmark=%s "
-            "vlm_batched_forward=%s disable_tqdm=%s grad_accum_steps=%s non_finite_max_streak=%s",
+            "vlm_batched_forward=%s disable_tqdm=%s grad_accum_steps=%s non_finite_max_streak=%s "
+            "bench_segment_metrics=%s bench_profiler_steps=%s",
             seed,
             rank_seed,
             allow_tf32,
@@ -635,6 +890,8 @@ def train(config):
             disable_tqdm,
             grad_accum_steps,
             non_finite_max_streak,
+            bench_segment_metrics,
+            bench_profiler_steps,
         )
 
     if resume != bool(resume_path):
@@ -691,6 +948,9 @@ def train(config):
             if step >= max_steps:
                 break
 
+            iter_handle = segment_collector.start("iteration_total")
+
+            data_handle = segment_collector.start("data_wait_and_unpack")
             prompts = batch["prompts"]
             images_batch = batch["images"]
             image_masks = batch["image_masks"]
@@ -698,39 +958,52 @@ def train(config):
             actions_gt = batch["actions"].to(dtype=torch.bfloat16)
             action_mask = batch["action_mask"]
             embodiment_ids = batch["embodiment_ids"]
-            if vlm_batched_forward:
-                images_batch_list = [list(images) for images in images_batch]
-                fused_tokens = model.get_vl_embeddings_batch(
-                    images_batch=images_batch_list,
-                    image_masks=image_masks,
-                    prompts=prompts,
-                    return_cls_only=False,
-                ).to(dtype=torch.bfloat16)
-            else:
-                fused_tokens_list = []
-                for prompt, images, image_mask in zip(prompts, images_batch, image_masks):
-                    fused = model.get_vl_embeddings(images=images, image_mask=image_mask, prompt=prompt, return_cls_only=False)
-                    fused_tokens_list.append(fused.to(dtype=torch.bfloat16))
-                fused_tokens = torch.cat(fused_tokens_list, dim=0)
+            segment_collector.stop(data_handle)
 
-            with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
-                pred_velocity, noise = model(
-                    fused_tokens,
-                    state=states,
-                    actions_gt=actions_gt,
-                    action_mask=action_mask,
-                    embodiment_ids=embodiment_ids,
-                )
+            vlm_handle = segment_collector.start("vlm_forward")
+            with _record_scope("VLM"):
+                if vlm_batched_forward:
+                    images_batch_list = [list(images) for images in images_batch]
+                    fused_tokens = model.get_vl_embeddings_batch(
+                        images_batch=images_batch_list,
+                        image_masks=image_masks,
+                        prompts=prompts,
+                        return_cls_only=False,
+                    ).to(dtype=torch.bfloat16)
+                else:
+                    fused_tokens_list = []
+                    for prompt, images, image_mask in zip(prompts, images_batch, image_masks):
+                        fused = model.get_vl_embeddings(
+                            images=images,
+                            image_mask=image_mask,
+                            prompt=prompt,
+                            return_cls_only=False,
+                        )
+                        fused_tokens_list.append(fused.to(dtype=torch.bfloat16))
+                    fused_tokens = torch.cat(fused_tokens_list, dim=0)
+            segment_collector.stop(vlm_handle)
 
-            target_velocity = (actions_gt - noise).view(actions_gt.shape[0], -1)
-            if action_mask.sum() == 0:
-                raise ValueError("[Step %s] action_mask.sum() is 0" % step)
+            fm_handle = segment_collector.start("flow_matching_forward_and_loss")
+            with _record_scope("FlowMatching"):
+                with torch.amp.autocast(device_type="cuda", dtype=torch.bfloat16):
+                    pred_velocity, noise = model(
+                        fused_tokens,
+                        state=states,
+                        actions_gt=actions_gt,
+                        action_mask=action_mask,
+                        embodiment_ids=embodiment_ids,
+                    )
 
-            action_mask_flat = action_mask.view(action_mask.shape[0], -1).to(dtype=torch.float32)
-            pred_velocity_mask = pred_velocity * action_mask_flat
-            loss = loss_fn(pred_velocity_mask.float(), target_velocity.float())
-            scale_factor = action_mask_flat.numel() / (action_mask_flat.sum() + 1e-8)
-            loss = loss * scale_factor
+                target_velocity = (actions_gt - noise).view(actions_gt.shape[0], -1)
+                if action_mask.sum() == 0:
+                    raise ValueError("[Step %s] action_mask.sum() is 0" % step)
+
+                action_mask_flat = action_mask.view(action_mask.shape[0], -1).to(dtype=torch.float32)
+                pred_velocity_mask = pred_velocity * action_mask_flat
+                loss = loss_fn(pred_velocity_mask.float(), target_velocity.float())
+                scale_factor = action_mask_flat.numel() / (action_mask_flat.sum() + 1e-8)
+                loss = loss * scale_factor
+            segment_collector.stop(fm_handle)
 
             local_is_stable = check_numerical_stability(
                 step,
@@ -770,23 +1043,33 @@ def train(config):
                         f"Aborting due to repeated non-finite tensors: "
                         f"{non_finite_streak} consecutive steps."
                     )
+                segment_collector.stop(iter_handle)
                 continue
 
             non_finite_streak = 0
             loss_for_backward = loss / grad_accum_steps
-            accelerator.backward(loss_for_backward)
+            backward_handle = segment_collector.start("backward")
+            with _record_scope("Backward+Optimizer"):
+                accelerator.backward(loss_for_backward)
+            segment_collector.stop(backward_handle)
             accum_counter += 1
             if accum_counter < grad_accum_steps:
+                segment_collector.stop(iter_handle)
                 continue
 
-            total_norm, clipped_norm = get_and_clip_grad_norm(model, loss_for_backward, max_norm)
-            optimizer.step()
-            scheduler.step()
-            optimizer.zero_grad(set_to_none=True)
+            optimizer_handle = segment_collector.start("optimizer_step")
+            with _record_scope("Backward+Optimizer"):
+                total_norm, clipped_norm = get_and_clip_grad_norm(model, loss_for_backward, max_norm)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
+            segment_collector.stop(optimizer_handle)
             accum_counter = 0
             loss_for_metrics = distributed_mean_scalar(loss)
             last_loss = loss_for_metrics
             step += 1
+            segment_collector.stop(iter_handle)
+            profiler_collector.step()
 
             if step % log_interval == 0 or step == 1:
                 now = time.perf_counter()
@@ -884,6 +1167,7 @@ def train(config):
         config=config,
         norm_stats=dataset.arm2stats_dict,
     )
+    profiler_collector.close()
     logging.info("Final model saved to step_final/")
     logging.info("Best checkpoint saved to step_best/ with loss %.6f", best_loss)
     if accelerator.is_main_process and global_peak_allocated_gb is not None:
@@ -892,6 +1176,44 @@ def train(config):
             global_peak_allocated_gb,
             global_peak_reserved_gb if global_peak_reserved_gb is not None else 0.0,
         )
+    if accelerator.is_main_process and bench_output_json:
+        output_path = os.path.abspath(os.path.expanduser(str(bench_output_json)))
+        output_dir = os.path.dirname(output_path)
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+        unwrapped_model = accelerator.unwrap_model(model_engine)
+        bench_payload = {
+            "timestamp": datetime.now().isoformat(),
+            "run_name": str(get_with_warning(config, "run_name", "default_run")),
+            "steps_completed": int(step),
+            "bench_segment_metrics": bool(bench_segment_metrics),
+            "bench_profiler_steps": int(bench_profiler_steps),
+            "iteration_seconds": segment_collector.get_iteration_seconds(),
+            "segment_metrics": segment_collector.to_json_ready(),
+            "profiler": profiler_collector.summary,
+            "module_memory_estimate": estimate_module_memory(unwrapped_model),
+            "global_memory_peak": {
+                "allocated_gib": float(global_peak_allocated_gb) if global_peak_allocated_gb is not None else None,
+                "reserved_gib": float(global_peak_reserved_gb) if global_peak_reserved_gb is not None else None,
+            },
+            "config_snapshot": {
+                "seed": int(seed),
+                "batch_size": int(get_with_warning(config, "batch_size", 16)),
+                "max_steps": int(max_steps),
+                "horizon": int(get_with_warning(config, "horizon", 50)),
+                "lr": float(lr),
+                "weight_decay": float(wd),
+                "warmup_steps": int(warmup_steps),
+                "vlm_batched_forward": bool(vlm_batched_forward),
+                "embedder_tensor_fastpath": bool(get_with_warning(config, "embedder_tensor_fastpath", False)),
+                "gradient_checkpointing_use_reentrant": bool(
+                    get_with_warning(config, "gradient_checkpointing_use_reentrant", False)
+                ),
+            },
+        }
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(bench_payload, f, indent=2)
+        logging.info("Saved benchmark JSON to %s", output_path)
 
 
 if __name__ == "__main__":
@@ -999,6 +1321,24 @@ if __name__ == "__main__":
     parser.set_defaults(cudnn_benchmark=False)
     parser.add_argument("--disable_tqdm", action="store_true")
     parser.add_argument("--non_finite_max_streak", type=int, default=5)
+    parser.add_argument("--inspect_params_verbose", action="store_true")
+    parser.add_argument(
+        "--bench_segment_metrics",
+        action="store_true",
+        help="Enable low-overhead segmented timing and memory accounting.",
+    )
+    parser.add_argument(
+        "--bench_profiler_steps",
+        type=int,
+        default=0,
+        help="Number of optimizer steps to capture with torch.profiler (0 disables).",
+    )
+    parser.add_argument(
+        "--bench_output_json",
+        type=str,
+        default=None,
+        help="Optional path to store benchmark metrics JSON.",
+    )
 
     args = parser.parse_args()
     config = vars(args)

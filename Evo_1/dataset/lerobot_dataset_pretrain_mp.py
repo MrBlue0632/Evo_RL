@@ -279,9 +279,6 @@ class LeRobotDataset(Dataset):
         if self.video_backend == "decord" and not self.video_backend_kwargs:
             self.video_backend_kwargs = {"ctx": "cpu"}  
 
-        self._load_metadata()
-        self._load_trajectories()
-
         self.basic_transform = T.Compose([
             T.Resize((448, 448), interpolation=InterpolationMode.BICUBIC),
             T.ToTensor()
@@ -289,10 +286,28 @@ class LeRobotDataset(Dataset):
 
         self.aug_transform = T.Compose([
             T.RandomResizedCrop(448, scale=(0.95, 1.0), interpolation=InterpolationMode.BICUBIC),
-            T.RandomRotation(degrees=(-5, 5), interpolation=InterpolationMode.BICUBIC), 
+            T.RandomRotation(degrees=(-5, 5), interpolation=InterpolationMode.BICUBIC),
             T.ColorJitter(brightness=0.3, contrast=0.4, saturation=0.5, hue=0.08),
             T.ToTensor()
         ])
+
+        self._load_metadata()
+        self._load_trajectories()
+
+    @staticmethod
+    def _is_valid_shard_manifest(entries: List[Any], check_limit: int = 256) -> bool:
+        if not entries:
+            return False
+        if not isinstance(entries[0], dict) or "shard_path" not in entries[0]:
+            return False
+
+        to_check = entries[: min(check_limit, len(entries))]
+        missing_count = 0
+        for item in to_check:
+            shard_path = item.get("shard_path")
+            if not shard_path or not Path(shard_path).exists():
+                missing_count += 1
+        return missing_count == 0
 
     def _load_metadata(self):
      
@@ -369,8 +384,13 @@ class LeRobotDataset(Dataset):
             # Legacy manifests store per-sample pickle file paths (fragmented).
             # Rebuild once to switch to shard-index refs.
             if self.data and isinstance(self.data[0], dict) and "shard_path" in self.data[0]:
-                logging.info(f"Loaded {len(self.data)} episodes from manifest.")
-                return
+                if self._is_valid_shard_manifest(self.data):
+                    logging.info(f"Loaded {len(self.data)} episodes from manifest.")
+                    return
+                logging.warning(
+                    "Manifest shard paths are stale/missing. Rebuilding cache index and manifest from parquet files."
+                )
+                self.data = []
             if self.data and isinstance(self.data[0], str):
                 logging.info("Legacy manifest detected, rebuilding shard-index cache to reduce file fragmentation.")
                 self.data = []
