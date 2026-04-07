@@ -273,6 +273,14 @@ def train(
                 " scheduler, and global step will start fresh.",
                 cfg.policy.pretrained_path,
             )
+        if cfg.policy.type == "evo1" and getattr(cfg.policy, "training_stage", None) == "stage2":
+            logging.info(
+                "Evo1 stage2 runtime settings: embedder_tensor_fastpath=%s "
+                "enable_vlm_gradient_checkpointing=%s gradient_checkpointing_use_reentrant=%s",
+                getattr(cfg.policy, "embedder_tensor_fastpath", None),
+                getattr(cfg.policy, "enable_vlm_gradient_checkpointing", None),
+                getattr(cfg.policy, "gradient_checkpointing_use_reentrant", None),
+            )
     policy = make_policy(
         cfg=cfg.policy,
         ds_meta=dataset.meta,
